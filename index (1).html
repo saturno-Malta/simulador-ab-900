@@ -1,0 +1,3317 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3-flash-preview","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
+    <meta name="theme-color" content="#0f172a">
+    <title>Simulador AB-900 | Microsoft Copilot &amp; Agent Administration</title>
+    <style>
+        /* ==========================================================================
+           CSS PURO ULTRALEVE (< 12KB) - ZERO CDNs EXTERNAS / ZERO RENDER BLOCKING
+           ========================================================================== */
+        :root {
+            --bg-body: #f1f5f9;
+            --bg-card: #ffffff;
+            --bg-muted: #f8fafc;
+            --bg-subtle: #e2e8f0;
+            --text-main: #0f172a;
+            --text-secondary: #475569;
+            --text-muted: #64748b;
+            --border-color: #cbd5e1;
+            --border-light: #e2e8f0;
+            --ms-blue: #0078d4;
+            --ms-blue-dark: #005a9e;
+            --ms-blue-light: #eff6ff;
+            --ms-purple: #6b21a8;
+            --ms-purple-light: #f3e8ff;
+            --ms-pink: #db2777;
+            --emerald: #059669;
+            --emerald-bg: #ecfdf5;
+            --emerald-border: #6ee7b7;
+            --rose: #e11d48;
+            --rose-bg: #fff1f2;
+            --rose-border: #fda4af;
+            --amber: #d97706;
+            --amber-bg: #fffbeb;
+            --amber-border: #fcd34d;
+            --radius-sm: 8px;
+            --radius-md: 12px;
+            --radius-lg: 16px;
+            --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+            --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08);
+            --shadow-lg: 0 12px 28px rgba(15, 23, 42, 0.16);
+        }
+
+        *, *::before, *::after {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        html {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            font-size: 16px;
+            line-height: 1.5;
+            color: var(--text-main);
+            background-color: var(--bg-body);
+            -webkit-text-size-adjust: 100%;
+            scroll-behavior: smooth;
+        }
+
+        body {
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            overflow-x: hidden;
+        }
+
+        button, input, select, textarea {
+            font-family: inherit;
+            font-size: inherit;
+            color: inherit;
+        }
+
+        button {
+            cursor: pointer;
+            border: none;
+            background: none;
+            touch-action: manipulation;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        button:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+
+        .hidden { display: none !important; }
+
+        /* Inline SVG icon helper */
+        .ico {
+            width: 1em;
+            height: 1em;
+            display: inline-block;
+            vertical-align: -0.15em;
+            fill: currentColor;
+            flex-shrink: 0;
+        }
+
+        /* ==================== TOP HEADER ==================== */
+        .topbar {
+            background: #0f172a;
+            color: #fff;
+            position: sticky;
+            top: 0;
+            z-index: 30;
+            box-shadow: var(--shadow-md);
+        }
+
+        .topbar-inner {
+            max-width: 1120px;
+            margin: 0 auto;
+            padding: 10px 14px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 0;
+        }
+
+        .ms-logo {
+            display: grid;
+            grid-template-columns: repeat(2, 10px);
+            gap: 2px;
+            flex-shrink: 0;
+        }
+        .ms-logo span { width: 10px; height: 10px; display: block; border-radius: 1px; }
+
+        .brand-title {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-weight: 700;
+            font-size: clamp(0.85rem, 2.5vw, 1rem);
+            white-space: nowrap;
+        }
+
+        .badge-ab900 {
+            background: linear-gradient(135deg, #0078d4, #7b2cbf 60%, #db2777);
+            color: #fff;
+            font-size: 0.65rem;
+            font-weight: 800;
+            padding: 2px 7px;
+            border-radius: 999px;
+            letter-spacing: 0.04em;
+        }
+
+        .brand-sub {
+            font-size: 0.72rem;
+            color: #94a3b8;
+            display: none;
+        }
+
+        .topbar-actions {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-shrink: 0;
+        }
+
+        .top-btn {
+            background: #1e293b;
+            border: 1px solid #334155;
+            color: #e2e8f0;
+            padding: 7px 10px;
+            border-radius: var(--radius-sm);
+            font-size: 0.75rem;
+            font-weight: 600;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            min-height: 36px;
+            transition: background 0.15s;
+        }
+        .top-btn:hover { background: #334155; }
+        .top-btn-primary {
+            background: var(--ms-blue);
+            border-color: var(--ms-blue);
+            color: #fff;
+        }
+        .top-btn-primary:hover { background: var(--ms-blue-dark); }
+        .hide-xs { display: none; }
+
+        @media (min-width: 640px) {
+            .topbar-inner { padding: 12px 24px; }
+            .brand-sub { display: block; }
+            .hide-xs { display: inline; }
+            .top-btn { padding: 7px 12px; font-size: 0.8rem; }
+        }
+
+        /* ==================== MAIN CONTAINER ==================== */
+        .main-wrap {
+            flex: 1;
+            width: 100%;
+            max-width: 1120px;
+            margin: 0 auto;
+            padding: 14px 12px 36px;
+        }
+        .main-wrap.exam-active {
+            padding-bottom: 84px; /* Space for fixed mobile bottom bar */
+        }
+
+        @media (min-width: 768px) {
+            .main-wrap { padding: 24px 24px 48px; }
+            .main-wrap.exam-active { padding-bottom: 48px; }
+        }
+
+        /* ==================== CARDS & LAYOUT UTILS ==================== */
+        .card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-light);
+            border-radius: var(--radius-lg);
+            box-shadow: var(--shadow-sm);
+            overflow: hidden;
+            margin-bottom: 16px;
+        }
+
+        .card-body { padding: 16px; }
+        @media (min-width: 640px) { .card-body { padding: 24px; } }
+
+        .hero-gradient {
+            background: linear-gradient(135deg, #0078d4 0%, #6b21a8 58%, #db2777 100%);
+            color: #fff;
+            padding: 20px 16px;
+        }
+        @media (min-width: 640px) { .hero-gradient { padding: 28px 32px; } }
+
+        .hero-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            background: rgba(255,255,255,0.18);
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 0.72rem;
+            font-weight: 700;
+            margin-bottom: 10px;
+        }
+
+        .hero-title {
+            font-size: clamp(1.25rem, 4vw, 1.75rem);
+            font-weight: 800;
+            line-height: 1.25;
+            letter-spacing: -0.01em;
+        }
+
+        .hero-desc {
+            margin-top: 8px;
+            font-size: clamp(0.84rem, 2.2vw, 0.95rem);
+            color: #e0f2fe;
+            max-width: 720px;
+        }
+
+        /* Domain Grid */
+        .domain-strip {
+            display: grid;
+            grid-template-columns: 1fr;
+            background: var(--bg-muted);
+            border-top: 1px solid var(--border-light);
+        }
+        @media (min-width: 768px) {
+            .domain-strip { grid-template-columns: repeat(3, 1fr); }
+        }
+
+        .domain-item {
+            padding: 12px 16px;
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            border-bottom: 1px solid var(--border-light);
+        }
+        .domain-item:last-child { border-bottom: none; }
+        @media (min-width: 768px) {
+            .domain-item { border-bottom: none; border-right: 1px solid var(--border-light); }
+            .domain-item:last-child { border-right: none; }
+        }
+
+        .dom-tag {
+            width: 32px;
+            height: 32px;
+            border-radius: 9px;
+            font-weight: 800;
+            font-size: 0.78rem;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        .dom-1 { background: #dbeafe; color: #1d4ed8; }
+        .dom-2 { background: #f3e8ff; color: #7e22ce; }
+        .dom-3 { background: #fce7f3; color: #be185d; }
+
+        /* ==================== KPI & HISTORY DASHBOARD ==================== */
+        .section-head {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding-bottom: 12px;
+            border-bottom: 1px solid var(--border-light);
+            margin-bottom: 14px;
+        }
+
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 10px;
+        }
+        @media (min-width: 640px) {
+            .kpi-grid { grid-template-columns: repeat(4, 1fr); gap: 12px; }
+        }
+
+        .kpi-box {
+            padding: 12px;
+            border-radius: var(--radius-md);
+            border: 1px solid var(--border-light);
+            background: var(--bg-muted);
+        }
+        .kpi-box.blue { background: var(--ms-blue-light); border-color: #bfdbfe; }
+        .kpi-box.green { background: var(--emerald-bg); border-color: var(--emerald-border); }
+        .kpi-box.purple { background: var(--ms-purple-light); border-color: #e9d5ff; }
+
+        .kpi-label {
+            font-size: 0.7rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+            color: var(--text-secondary);
+        }
+        .kpi-val {
+            font-size: clamp(1.2rem, 3.5vw, 1.5rem);
+            font-weight: 800;
+            margin-top: 2px;
+            color: var(--text-main);
+        }
+        .kpi-box.blue .kpi-val { color: var(--ms-blue-dark); }
+        .kpi-box.green .kpi-val { color: var(--emerald); }
+        .kpi-box.purple .kpi-val { color: var(--ms-purple); }
+
+        /* Domain overall accuracy pills in history */
+        .dom-acc-strip {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+            margin-top: 12px;
+        }
+        .dom-acc-pill {
+            background: var(--bg-muted);
+            border: 1px solid var(--border-light);
+            border-radius: var(--radius-sm);
+            padding: 8px 10px;
+            text-align: center;
+        }
+        .dom-acc-pill span { display: block; font-size: 0.68rem; color: var(--text-muted); font-weight: 600; }
+        .dom-acc-pill strong { font-size: 0.92rem; font-weight: 800; color: var(--text-main); }
+
+        /* Trend mini bars */
+        .trend-wrap {
+            margin-top: 14px;
+            padding-top: 12px;
+            border-top: 1px solid var(--border-light);
+        }
+        .trend-bars {
+            display: flex;
+            align-items: flex-end;
+            gap: 6px;
+            height: 64px;
+            padding: 8px 4px 0;
+        }
+        .trend-col {
+            flex: 1;
+            max-width: 44px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            height: 100%;
+            justify-content: flex-end;
+        }
+        .trend-bar {
+            width: 100%;
+            border-radius: 4px 4px 0 0;
+            min-height: 6px;
+            transition: height 0.3s ease;
+        }
+        .trend-lbl {
+            font-size: 0.62rem;
+            font-weight: 700;
+            color: var(--text-muted);
+            margin-top: 3px;
+        }
+
+        .recent-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 10px;
+            margin-top: 10px;
+        }
+        @media (min-width: 640px) {
+            .recent-grid { grid-template-columns: repeat(3, 1fr); }
+        }
+
+        /* ==================== FORMS & CONFIG ==================== */
+        .form-group { margin-bottom: 16px; }
+        .form-label {
+            display: block;
+            font-size: 0.85rem;
+            font-weight: 700;
+            margin-bottom: 6px;
+            color: var(--text-main);
+        }
+        .input-field, .select-field {
+            width: 100%;
+            padding: 11px 14px;
+            border: 1.5px solid var(--border-color);
+            border-radius: var(--radius-md);
+            background: #fff;
+            font-size: 0.92rem;
+            min-height: 46px;
+            outline: none;
+            transition: border-color 0.15s;
+        }
+        .input-field:focus, .select-field:focus { border-color: var(--ms-blue); }
+
+        .mode-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 10px;
+        }
+        @media (min-width: 640px) {
+            .mode-grid { grid-template-columns: repeat(2, 1fr); gap: 14px; }
+        }
+
+        .mode-card {
+            display: block;
+            cursor: pointer;
+            position: relative;
+        }
+        .mode-card input { position: absolute; opacity: 0; pointer-events: none; }
+        .mode-box {
+            padding: 14px;
+            border: 2px solid var(--border-light);
+            border-radius: var(--radius-md);
+            background: #fff;
+            height: 100%;
+            transition: border-color 0.15s, background-color 0.15s;
+        }
+        .mode-card input:checked + .mode-box {
+            border-color: var(--ms-blue);
+            background: var(--ms-blue-light);
+        }
+        .mode-card input[value="exam"]:checked + .mode-box {
+            border-color: var(--ms-purple);
+            background: var(--ms-purple-light);
+        }
+
+        .two-col {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 12px;
+        }
+        @media (min-width: 640px) {
+            .two-col { grid-template-columns: repeat(2, 1fr); gap: 16px; }
+        }
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 11px 18px;
+            border-radius: var(--radius-md);
+            font-weight: 700;
+            font-size: 0.9rem;
+            min-height: 46px;
+            transition: background-color 0.15s, transform 0.1s;
+        }
+        .btn:active:not(:disabled) { transform: scale(0.98); }
+        .btn-primary { background: var(--ms-blue); color: #fff; box-shadow: 0 4px 12px rgba(0, 120, 212, 0.25); }
+        .btn-primary:hover:not(:disabled) { background: var(--ms-blue-dark); }
+        .btn-success { background: var(--emerald); color: #fff; }
+        .btn-success:hover:not(:disabled) { background: #047857; }
+        .btn-secondary { background: #fff; border: 1.5px solid var(--border-color); color: var(--text-main); }
+        .btn-secondary:hover:not(:disabled) { background: var(--bg-muted); }
+        .btn-soft { background: var(--ms-blue-light); color: var(--ms-blue-dark); border: 1px solid #bfdbfe; }
+        .btn-danger-soft { background: var(--rose-bg); color: var(--rose); border: 1px solid var(--rose-border); }
+        .btn-sm { padding: 7px 12px; font-size: 0.78rem; min-height: 36px; border-radius: var(--radius-sm); }
+        .w-full-mobile { width: 100%; }
+        @media (min-width: 640px) { .w-full-mobile { width: auto; } }
+
+        /* ==================== EXAM INTERFACE (MOBILE-FIRST) ==================== */
+        .exam-status-bar {
+            background: #fff;
+            border: 1px solid var(--border-light);
+            border-radius: var(--radius-md);
+            padding: 10px 14px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 12px;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .q-jump-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            background: var(--bg-muted);
+            border: 1.5px solid var(--border-color);
+            padding: 6px 12px;
+            border-radius: var(--radius-sm);
+            font-size: 0.85rem;
+            font-weight: 700;
+            color: var(--text-main);
+            min-height: 38px;
+        }
+
+        .timer-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            background: #0f172a;
+            color: #fff;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-size: 0.85rem;
+            font-weight: 700;
+            padding: 6px 10px;
+            border-radius: var(--radius-sm);
+        }
+        .timer-pill.urgent { background: var(--rose); }
+
+        .progress-track {
+            width: 100%;
+            height: 6px;
+            background: var(--bg-subtle);
+            border-radius: 999px;
+            overflow: hidden;
+            margin-bottom: 14px;
+        }
+        .progress-fill {
+            height: 100%;
+            background: var(--ms-blue);
+            width: 0%;
+            transition: width 0.25s ease;
+        }
+
+        .exam-layout {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 16px;
+            align-items: start;
+        }
+        @media (min-width: 960px) {
+            .exam-layout { grid-template-columns: minmax(0, 1fr) 310px; }
+        }
+
+        .q-header {
+            background: var(--bg-muted);
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--border-light);
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 10px;
+            border-radius: 6px;
+            font-size: 0.74rem;
+            font-weight: 700;
+        }
+        .badge-indigo { background: #e0e7ff; color: #3730a3; }
+        .badge-amber { background: var(--amber-bg); color: #92400e; border: 1px solid var(--amber-border); }
+        .badge-green { background: #d1fae5; color: #065f46; }
+        .badge-red { background: #ffe4e6; color: #9f1239; }
+        .badge-blue { background: #dbeafe; color: #1e40af; }
+        .badge-purple { background: #f3e8ff; color: #6b21a8; }
+
+        .q-text {
+            font-size: clamp(0.98rem, 2.8vw, 1.12rem);
+            font-weight: 600;
+            line-height: 1.55;
+            color: var(--text-main);
+            margin-bottom: 18px;
+            white-space: pre-line;
+        }
+
+        /* Option Cards - Large comfortable mobile touch targets */
+        .options-stack {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .opt-btn {
+            width: 100%;
+            text-align: left;
+            padding: 13px 14px;
+            min-height: 54px;
+            border: 2px solid var(--border-light);
+            border-radius: var(--radius-md);
+            background: #fff;
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+            transition: border-color 0.12s, background-color 0.12s;
+        }
+        .opt-btn:hover:not(.locked) {
+            border-color: var(--ms-blue);
+            background: #f8fafc;
+        }
+        .opt-btn.selected {
+            border-color: var(--ms-blue);
+            background: var(--ms-blue-light);
+        }
+        .opt-btn.correct {
+            border-color: var(--emerald);
+            background: var(--emerald-bg);
+            color: #064e3b;
+        }
+        .opt-btn.wrong {
+            border-color: var(--rose);
+            background: var(--rose-bg);
+            color: #881337;
+        }
+        .opt-btn.dimmed { opacity: 0.62; }
+
+        .opt-marker {
+            width: 26px;
+            height: 26px;
+            border-radius: 50%;
+            border: 2px solid var(--border-color);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.75rem;
+            font-weight: 800;
+            color: var(--text-secondary);
+            flex-shrink: 0;
+            margin-top: 1px;
+        }
+        .opt-marker.square { border-radius: 6px; }
+        .opt-btn.selected .opt-marker {
+            background: var(--ms-blue);
+            border-color: var(--ms-blue);
+            color: #fff;
+        }
+        .opt-btn.correct .opt-marker {
+            background: var(--emerald);
+            border-color: var(--emerald);
+            color: #fff;
+        }
+        .opt-btn.wrong .opt-marker {
+            background: var(--rose);
+            border-color: var(--rose);
+            color: #fff;
+        }
+
+        .opt-label {
+            font-size: clamp(0.88rem, 2.5vw, 0.96rem);
+            line-height: 1.45;
+            flex: 1;
+        }
+
+        /* Feedback box */
+        .feedback-box {
+            margin-top: 18px;
+            padding: 14px 16px;
+            border-radius: var(--radius-md);
+            border: 1.5px solid;
+            font-size: 0.88rem;
+            line-height: 1.55;
+        }
+        .feedback-box.ok { background: var(--emerald-bg); border-color: var(--emerald-border); color: #064e3b; }
+        .feedback-box.err { background: var(--rose-bg); border-color: var(--rose-border); color: #881337; }
+        .feedback-title { font-weight: 800; font-size: 0.95rem; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
+
+        /* Desktop Sidebar Navigator */
+        .desktop-nav-card { display: none; }
+        @media (min-width: 960px) {
+            .desktop-nav-card { display: block; }
+        }
+
+        .nav-grid {
+            display: grid;
+            grid-template-columns: repeat(6, 1fr);
+            gap: 6px;
+            max-height: 300px;
+            overflow-y: auto;
+            padding: 2px;
+        }
+
+        .nav-cell {
+            height: 36px;
+            border-radius: 8px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            border: 1px solid var(--border-color);
+            background: #fff;
+            color: var(--text-main);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .nav-cell.answered { background: var(--ms-blue); border-color: var(--ms-blue); color: #fff; }
+        .nav-cell.flagged { background: #fbbf24; border-color: #f59e0b; color: #451a03; }
+        .nav-cell.current { outline: 2.5px solid #0f172a; outline-offset: 1px; }
+
+        /* Sticky Mobile Thumb Navigation Bar */
+        .mobile-bottom-bar {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            background: #ffffff;
+            border-top: 1px solid var(--border-color);
+            padding: 8px 12px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            z-index: 25;
+            box-shadow: 0 -4px 12px rgba(15, 23, 42, 0.08);
+        }
+        @media (min-width: 960px) {
+            .mobile-bottom-bar { display: none; }
+        }
+
+        .desktop-q-footer {
+            display: none;
+        }
+        @media (min-width: 960px) {
+            .desktop-q-footer {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                padding: 14px 24px;
+                background: var(--bg-muted);
+                border-top: 1px solid var(--border-light);
+            }
+        }
+
+        /* ==================== RESULTS SCREEN ==================== */
+        .res-banner {
+            padding: 22px 18px;
+            color: #fff;
+        }
+        .res-banner.pass { background: linear-gradient(135deg, #059669, #0f766e); }
+        .res-banner.fail { background: linear-gradient(135deg, #e11d48, #1e293b); }
+
+        .res-flex {
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+        @media (min-width: 768px) {
+            .res-flex { flex-direction: row; align-items: center; justify-content: space-between; }
+        }
+
+        .score-box {
+            background: rgba(255,255,255,0.16);
+            border: 1px solid rgba(255,255,255,0.28);
+            border-radius: var(--radius-md);
+            padding: 14px 20px;
+            text-align: center;
+            min-width: 170px;
+        }
+        .score-big {
+            font-size: 2.4rem;
+            font-weight: 900;
+            line-height: 1.1;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        }
+
+        .dom-bar-row { margin-bottom: 14px; }
+        .dom-bar-track {
+            width: 100%;
+            height: 10px;
+            background: var(--bg-subtle);
+            border-radius: 999px;
+            overflow: hidden;
+            margin-top: 5px;
+        }
+        .dom-bar-fill { height: 100%; border-radius: 999px; transition: width 0.4s ease; }
+
+        .filter-tabs {
+            display: inline-flex;
+            background: var(--bg-subtle);
+            padding: 3px;
+            border-radius: 10px;
+            gap: 2px;
+        }
+        .tab-btn {
+            padding: 6px 12px;
+            border-radius: 8px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            color: var(--text-secondary);
+        }
+        .tab-btn.active {
+            background: #fff;
+            color: var(--text-main);
+            box-shadow: var(--shadow-sm);
+        }
+
+        .review-card {
+            border: 1.5px solid var(--border-light);
+            border-radius: var(--radius-md);
+            overflow: hidden;
+            margin-bottom: 14px;
+            background: #fff;
+        }
+        .review-card.ok { border-color: var(--emerald-border); }
+        .review-card.err { border-color: var(--rose-border); }
+        .review-head {
+            padding: 10px 14px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            border-bottom: 1px solid var(--border-light);
+        }
+        .review-card.ok .review-head { background: var(--emerald-bg); }
+        .review-card.err .review-head { background: var(--rose-bg); }
+
+        .rev-opt {
+            padding: 9px 12px;
+            border-radius: 8px;
+            border: 1px solid var(--border-light);
+            font-size: 0.84rem;
+            margin-bottom: 6px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+        }
+        .rev-opt.is-right { background: var(--emerald-bg); border-color: var(--emerald); font-weight: 600; }
+        .rev-opt.is-wrong { background: var(--rose-bg); border-color: var(--rose); }
+
+        /* ==================== MODALS & TOASTS ==================== */
+        .modal-backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(15, 23, 42, 0.65);
+            z-index: 50;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 14px;
+        }
+        .modal-panel {
+            background: #fff;
+            border-radius: var(--radius-lg);
+            width: 100%;
+            max-width: 680px;
+            max-height: 88vh;
+            display: flex;
+            flex-direction: column;
+            box-shadow: var(--shadow-lg);
+            overflow: hidden;
+        }
+        .modal-panel.sm { max-width: 440px; }
+        .modal-head {
+            padding: 14px 18px;
+            border-bottom: 1px solid var(--border-light);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+        }
+        .modal-body {
+            padding: 16px 18px;
+            overflow-y: auto;
+            flex: 1;
+        }
+        .modal-foot {
+            padding: 12px 18px;
+            border-top: 1px solid var(--border-light);
+            background: var(--bg-muted);
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 8px;
+        }
+
+        .hist-item {
+            border: 1px solid var(--border-light);
+            border-radius: var(--radius-md);
+            padding: 12px 14px;
+            margin-bottom: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            background: #fff;
+        }
+        @media (min-width: 640px) {
+            .hist-item { flex-direction: row; align-items: center; justify-content: space-between; }
+        }
+
+        .toast-stack {
+            position: fixed;
+            top: 66px;
+            right: 12px;
+            left: 12px;
+            z-index: 60;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+            pointer-events: none;
+        }
+        .toast {
+            background: #0f172a;
+            color: #fff;
+            padding: 10px 16px;
+            border-radius: 10px;
+            font-size: 0.84rem;
+            font-weight: 600;
+            box-shadow: var(--shadow-lg);
+            max-width: 420px;
+            width: 100%;
+            text-align: center;
+            animation: fadeIn 0.2s ease;
+        }
+        .toast.success { background: var(--emerald); }
+        .toast.error { background: var(--rose); }
+        .toast.warning { background: #d97706; }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(-6px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .footer {
+            background: #fff;
+            border-top: 1px solid var(--border-light);
+            padding: 16px;
+            text-align: center;
+            font-size: 0.75rem;
+            color: var(--text-muted);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Toast Notifications -->
+    <div id="toast-container" class="toast-stack"></div>
+
+    <!-- Confirmation Dialog Modal -->
+    <div id="confirm-modal" class="modal-backdrop hidden">
+        <div class="modal-panel sm">
+            <div class="modal-head">
+                <strong id="confirm-title" style="font-size:1rem;">Confirmação</strong>
+            </div>
+            <div class="modal-body">
+                <p id="confirm-message" style="font-size:0.9rem;color:var(--text-secondary);line-height:1.55;"></p>
+            </div>
+            <div class="modal-foot">
+                <button id="confirm-cancel-btn" class="btn btn-secondary btn-sm">Cancelar</button>
+                <button id="confirm-ok-btn" class="btn btn-primary btn-sm">Confirmar</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Mobile / Quick Question Map Drawer Modal -->
+    <div id="nav-drawer-modal" class="modal-backdrop hidden" onclick="if(event.target===this) closeNavDrawer()">
+        <div class="modal-panel sm">
+            <div class="modal-head">
+                <div>
+                    <strong style="font-size:0.95rem;">Mapa de Questões</strong>
+                    <div id="drawer-nav-sub" style="font-size:0.75rem;color:var(--text-muted);">0 respondidas</div>
+                </div>
+                <button onclick="closeNavDrawer()" class="btn btn-secondary btn-sm" aria-label="Fechar">✕</button>
+            </div>
+            <div class="modal-body">
+                <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:0.72rem;color:var(--text-secondary);margin-bottom:12px;background:var(--bg-muted);padding:8px 10px;border-radius:8px;">
+                    <span><strong style="color:var(--ms-blue);">■</strong> Respondida</span>
+                    <span><strong style="color:#f59e0b;">■</strong> Marcada</span>
+                    <span><strong>□</strong> Em branco</span>
+                </div>
+                <div id="drawer-nav-grid" class="nav-grid" style="max-height:50vh;"></div>
+            </div>
+            <div class="modal-foot" style="justify-content:space-between;">
+                <button onclick="toggleDrawerFlagFilter()" id="btn-drawer-flag-filter" class="btn btn-secondary btn-sm">
+                    Filtrar Marcadas (<span id="drawer-flag-count">0</span>)
+                </button>
+                <button onclick="closeNavDrawer()" class="btn btn-primary btn-sm">Concluído</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Attempt History & Accuracy Analytics Modal -->
+    <div id="history-modal" class="modal-backdrop hidden" onclick="if(event.target===this) closeHistoryModal()">
+        <div class="modal-panel">
+            <div class="modal-head">
+                <div>
+                    <strong style="font-size:1rem;">Histórico de Tentativas &amp; Desempenho</strong>
+                    <div style="font-size:0.75rem;color:var(--text-muted);">Salvo localmente neste dispositivo</div>
+                </div>
+                <button onclick="closeHistoryModal()" class="btn btn-secondary btn-sm">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="kpi-grid" style="margin-bottom:12px;">
+                    <div class="kpi-box">
+                        <div class="kpi-label">Tentativas</div>
+                        <div id="modal-hist-total" class="kpi-val">0</div>
+                    </div>
+                    <div class="kpi-box blue">
+                        <div class="kpi-label">Média Acertos</div>
+                        <div id="modal-hist-avg" class="kpi-val">0%</div>
+                    </div>
+                    <div class="kpi-box green">
+                        <div class="kpi-label">Melhor Nota</div>
+                        <div id="modal-hist-best" class="kpi-val">0/1000</div>
+                    </div>
+                    <div class="kpi-box purple">
+                        <div class="kpi-label">Aprovações</div>
+                        <div id="modal-hist-pass" class="kpi-val">0%</div>
+                    </div>
+                </div>
+
+                <!-- Overall Domain Accuracy inside Modal -->
+                <div class="dom-acc-strip" style="margin-bottom:14px;">
+                    <div class="dom-acc-pill">
+                        <span>Média Domínio 1</span>
+                        <strong id="modal-dom1-avg">—</strong>
+                    </div>
+                    <div class="dom-acc-pill">
+                        <span>Média Domínio 2</span>
+                        <strong id="modal-dom2-avg">—</strong>
+                    </div>
+                    <div class="dom-acc-pill">
+                        <span>Média Domínio 3</span>
+                        <strong id="modal-dom3-avg">—</strong>
+                    </div>
+                </div>
+
+                <div id="history-modal-list"></div>
+                <div id="history-load-more-wrap" class="hidden" style="text-align:center;margin-top:10px;">
+                    <button onclick="loadMoreHistory()" class="btn btn-secondary btn-sm">Carregar mais tentativas</button>
+                </div>
+            </div>
+            <div class="modal-foot" style="justify-content:space-between;">
+                <button onclick="confirmClearHistory()" class="btn btn-danger-soft btn-sm">Limpar Histórico</button>
+                <div style="display:flex;gap:8px;">
+                    <button onclick="exportHistoryJSON()" class="btn btn-secondary btn-sm">Exportar JSON</button>
+                    <button onclick="closeHistoryModal()" class="btn btn-primary btn-sm">Fechar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Import JSON Modal -->
+    <div id="import-modal" class="modal-backdrop hidden" onclick="if(event.target===this) closeImportModal()">
+        <div class="modal-panel">
+            <div class="modal-head">
+                <strong style="font-size:1rem;">Importar Questões (JSON)</strong>
+                <button onclick="closeImportModal()" class="btn btn-secondary btn-sm">✕</button>
+            </div>
+            <div class="modal-body">
+                <p style="font-size:0.8rem;color:var(--text-secondary);margin-bottom:8px;">
+                    Cole um array JSON com campos: <code>domain</code> (1, 2 ou 3), <code>question</code>, <code>options</code> (array), <code>correct</code> (índices base 0, ex: <code>[0]</code>) e <code>explanation</code>.
+                </p>
+                <textarea id="json-input" rows="7" class="input-field" style="font-family:monospace;font-size:0.8rem;" placeholder="[{&quot;domain&quot;:1,&quot;question&quot;:&quot;...&quot;,&quot;options&quot;:[&quot;A&quot;,&quot;B&quot;,&quot;C&quot;,&quot;D&quot;],&quot;correct&quot;:[0],&quot;explanation&quot;:&quot;...&quot;}]"></textarea>
+            </div>
+            <div class="modal-foot" style="justify-content:space-between;">
+                <button onclick="loadSampleJson()" class="btn btn-secondary btn-sm">Inserir Exemplo</button>
+                <div style="display:flex;gap:8px;">
+                    <button onclick="closeImportModal()" class="btn btn-secondary btn-sm">Cancelar</button>
+                    <button onclick="importCustomQuestions()" class="btn btn-primary btn-sm">Adicionar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Top Navigation Bar -->
+    <header class="topbar">
+        <div class="topbar-inner">
+            <div class="brand" onclick="if(!document.getElementById('screen-exam').classList.contains('hidden')) return; resetToHome();" style="cursor:pointer;">
+                <div class="ms-logo" aria-hidden="true">
+                    <span style="background:#f25022;"></span>
+                    <span style="background:#7fba00;"></span>
+                    <span style="background:#00a4ef;"></span>
+                    <span style="background:#ffb900;"></span>
+                </div>
+                <div>
+                    <div class="brand-title">
+                        <span>Microsoft</span>
+                        <span class="badge-ab900">AB-900</span>
+                    </div>
+                    <div class="brand-sub">Copilot &amp; Agent Administration Fundamentals</div>
+                </div>
+            </div>
+
+            <div class="topbar-actions">
+                <button onclick="openHistoryModal()" class="top-btn" title="Histórico de tentativas">
+                    <svg class="ico" viewBox="0 0 24 24"><path d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"></path></svg>
+                    <span class="hide-xs">Histórico:</span>
+                    <strong id="header-history-badge">0</strong>
+                </button>
+                <button onclick="openImportModal()" class="top-btn" title="Banco de questões">
+                    <svg class="ico" viewBox="0 0 24 24"><path d="M12 3C7.58 3 4 4.79 4 7v10c0 2.21 3.58 4 8 4s8-1.79 8-4V7c0-2.21-3.58-4-8-4zm0 2c3.87 0 6 1.5 6 2s-2.13 2-6 2-6-1.5-6-2 2.13-2 6-2zm0 14c-3.87 0-6-1.5-6-2v-2.23c1.61.78 3.72 1.23 6 1.23s4.39-.45 6-1.23V17c0 .5-2.13 2-6 2zm0-5c-3.87 0-6-1.5-6-2V9.77C7.61 10.55 9.72 11 12 11s4.39-.45 6-1.23V12c0 .5-2.13 2-6 2z"></path></svg>
+                    <strong id="total-bank-badge">72</strong>
+                </button>
+                <button onclick="downloadStandaloneHTML()" class="top-btn top-btn-primary" title="Baixar arquivo HTML">
+                    <svg class="ico" viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"></path></svg>
+                    <span class="hide-xs">Baixar</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- MAIN CONTENT -->
+    <main id="main-container" class="main-wrap">
+
+        <!-- ==================== SCREEN 1: HOME ==================== -->
+        <section id="screen-home">
+            <!-- Hero Card -->
+            <div class="card">
+                <div class="hero-gradient">
+                    <div class="hero-pill">Simulador Oficial • Ultraleve &amp; Mobile-First</div>
+                    <h1 class="hero-title">Exame AB-900: Microsoft 365 Copilot &amp; Agent Administration</h1>
+                    <p class="hero-desc">
+                        Pratique com 72 questões selecionadas e comentadas sobre Governança com Purview, Administração do Copilot, Copilot Studio, Agentes e Licenciamento.
+                    </p>
+                </div>
+                <div class="domain-strip">
+                    <div class="domain-item">
+                        <div class="dom-tag dom-1">D1</div>
+                        <div>
+                            <div style="font-size:0.8rem;font-weight:700;">Domínio 1 (30–35%)</div>
+                            <div style="font-size:0.75rem;color:var(--text-secondary);">Recursos e Objetos Principais do M365</div>
+                        </div>
+                    </div>
+                    <div class="domain-item">
+                        <div class="dom-tag dom-2">D2</div>
+                        <div>
+                            <div style="font-size:0.8rem;font-weight:700;">Domínio 2 (35–40%)</div>
+                            <div style="font-size:0.75rem;color:var(--text-secondary);">Proteção e Governança (Purview &amp; SAM)</div>
+                        </div>
+                    </div>
+                    <div class="domain-item">
+                        <div class="dom-tag dom-3">D3</div>
+                        <div>
+                            <div style="font-size:0.8rem;font-weight:700;">Domínio 3 (25–30%)</div>
+                            <div style="font-size:0.75rem;color:var(--text-secondary);">Tarefas Admin para Copilot e Agentes</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Attempt History & Accuracy Analytics Summary Card -->
+            <div class="card">
+                <div class="card-body">
+                    <div class="section-head">
+                        <div>
+                            <h2 style="font-size:1rem;font-weight:800;">Seu Histórico e Porcentagem de Acertos</h2>
+                            <p style="font-size:0.76rem;color:var(--text-muted);">Evolução salva automaticamente neste aparelho</p>
+                        </div>
+                        <button onclick="openHistoryModal()" class="btn btn-soft btn-sm">
+                            Ver Histórico (<span id="home-hist-btn-count">0</span>)
+                        </button>
+                    </div>
+
+                    <div class="kpi-grid">
+                        <div class="kpi-box">
+                            <div class="kpi-label">Tentativas</div>
+                            <div id="home-stat-attempts" class="kpi-val">0</div>
+                        </div>
+                        <div class="kpi-box blue">
+                            <div class="kpi-label">Média Acertos</div>
+                            <div id="home-stat-avg-pct" class="kpi-val">0%</div>
+                        </div>
+                        <div class="kpi-box green">
+                            <div class="kpi-label">Melhor Nota</div>
+                            <div id="home-stat-best-score" class="kpi-val">0/1000</div>
+                        </div>
+                        <div class="kpi-box purple">
+                            <div class="kpi-label">Aprovações</div>
+                            <div id="home-stat-pass-count" class="kpi-val">0 (0%)</div>
+                        </div>
+                    </div>
+
+                    <!-- Overall Accuracy per Domain -->
+                    <div id="home-domain-avg-wrap" class="dom-acc-strip hidden">
+                        <div class="dom-acc-pill">
+                            <span>Acertos D1 (M365)</span>
+                            <strong id="home-dom1-avg">—</strong>
+                        </div>
+                        <div class="dom-acc-pill">
+                            <span>Acertos D2 (Purview)</span>
+                            <strong id="home-dom2-avg">—</strong>
+                        </div>
+                        <div class="dom-acc-pill">
+                            <span>Acertos D3 (Agentes)</span>
+                            <strong id="home-dom3-avg">—</strong>
+                        </div>
+                    </div>
+
+                    <!-- Visual Trend Bar Chart -->
+                    <div id="home-trend-wrap" class="trend-wrap hidden">
+                        <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.75rem;font-weight:700;color:var(--text-secondary);">
+                            <span>Evolução das Últimas Tentativas (% de acertos)</span>
+                            <span style="font-size:0.68rem;color:var(--text-muted);">Meta: 70%</span>
+                        </div>
+                        <div id="home-trend-bars" class="trend-bars"></div>
+                    </div>
+
+                    <!-- Recent Attempts Cards -->
+                    <div id="home-recent-attempts-wrapper" class="hidden" style="margin-top:14px;">
+                        <div id="home-recent-attempts-list" class="recent-grid"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Configuration Form -->
+            <div class="card">
+                <div class="card-body">
+                    <div class="section-head">
+                        <div>
+                            <h2 style="font-size:1.05rem;font-weight:800;">Configurar Novo Simulado</h2>
+                            <p style="font-size:0.76rem;color:var(--text-muted);">Questões e alternativas embaralhadas a cada início</p>
+                        </div>
+                        <span class="badge badge-green">Anti-Decoreba Ativo</span>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="candidate-name" class="form-label">Nome do Candidato(a)</label>
+                        <input type="text" id="candidate-name" class="input-field" placeholder="Ex: Ana Silva">
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label">Modo de Execução</label>
+                        <div class="mode-grid">
+                            <label class="mode-card">
+                                <input type="radio" name="exam-mode" value="study" checked="">
+                                <div class="mode-box">
+                                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                                        <strong style="font-size:0.92rem;">Modo de Estudo</strong>
+                                        <span class="badge badge-blue">Recomendado</span>
+                                    </div>
+                                    <p style="font-size:0.78rem;color:var(--text-secondary);">
+                                        Mostra imediatamente se acertou ou errou e exibe a explicação comentada. Sem limite de tempo.
+                                    </p>
+                                </div>
+                            </label>
+
+                            <label class="mode-card">
+                                <input type="radio" name="exam-mode" value="exam">
+                                <div class="mode-box">
+                                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                                        <strong style="font-size:0.92rem;">Modo Simulado Real</strong>
+                                        <span class="badge badge-purple">Cronometrado</span>
+                                    </div>
+                                    <p style="font-size:0.78rem;color:var(--text-secondary);">
+                                        Tempo regressivo (1,5 min/questão), navegação livre com marcação e gabarito apenas no final.
+                                    </p>
+                                </div>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="two-col form-group">
+                        <div>
+                            <label for="domain-filter" class="form-label">Filtrar por Domínio</label>
+                            <select id="domain-filter" onchange="updateAvailableCount()" class="select-field">
+                                <option value="all">Todos os Domínios (Prova Completa)</option>
+                                <option value="1">Domínio 1: Recursos Principais M365</option>
+                                <option value="2">Domínio 2: Proteção e Governança (Purview)</option>
+                                <option value="3">Domínio 3: Copilot e Agentes</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="question-count" class="form-label">Quantidade de Questões</label>
+                            <select id="question-count" class="select-field">
+                                <option value="15">15 Questões (Treino Rápido ~22 min)</option>
+                                <option value="30" selected="">30 Questões (Simulado Padrão ~45 min)</option>
+                                <option value="50">50 Questões (Exame Completo ~75 min)</option>
+                                <option value="all">Todas Disponíveis no Filtro</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding-top:6px;">
+                        <span style="font-size:0.8rem;color:var(--text-secondary);">
+                            <strong id="available-count-text" style="color:var(--emerald);">72</strong> questões disponíveis neste filtro
+                        </span>
+                        <button onclick="startExam()" class="btn btn-primary w-full-mobile">
+                            <span>Iniciar Simulado</span>
+                            <span>→</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== SCREEN 2: EXAM INTERFACE ==================== -->
+        <section id="screen-exam" class="hidden">
+            <!-- Compact Mobile-First Exam Top Bar -->
+            <div class="exam-status-bar">
+                <button onclick="openNavDrawer()" class="q-jump-pill" title="Abrir mapa de questões">
+                    <span>Questão <strong id="q-current-num" style="color:var(--ms-blue);">1</strong>/<span id="q-total-num">30</span></span>
+                    <span style="font-size:0.7rem;color:var(--text-muted);">▼</span>
+                </button>
+
+                <div style="display:flex;align-items:center;gap:8px;">
+                    <span id="exam-mode-badge" class="badge badge-blue hide-xs">Estudo</span>
+                    <div id="timer-box" class="timer-pill hidden">
+                        <span id="timer-display">45:00</span>
+                    </div>
+                    <button onclick="confirmFinishExam()" class="btn btn-success btn-sm">
+                        Finalizar
+                    </button>
+                </div>
+            </div>
+
+            <!-- Thin Progress Bar -->
+            <div class="progress-track">
+                <div id="exam-progress-bar" class="progress-fill"></div>
+            </div>
+
+            <!-- Exam Grid: Active Question + Desktop Sidebar -->
+            <div class="exam-layout">
+                <div class="card" style="margin-bottom:0;">
+                    <div class="q-header">
+                        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                            <span id="q-domain-badge" class="badge badge-indigo">Domínio 1</span>
+                            <span id="q-multi-badge" class="badge badge-amber hidden">Selecione 2 opções</span>
+                        </div>
+                        <button id="btn-flag-question" onclick="toggleFlag()" class="btn btn-secondary btn-sm">
+                            Marcar revisão
+                        </button>
+                    </div>
+
+                    <div class="card-body">
+                        <p id="q-text" class="q-text">Carregando...</p>
+
+                        <div id="q-options-list" class="options-stack"></div>
+
+                        <!-- Study Mode Check Button for Multi-Select -->
+                        <div id="study-check-container" class="hidden" style="margin-top:14px;">
+                            <button onclick="checkStudyAnswer()" class="btn btn-primary w-full-mobile">
+                                Verificar Resposta
+                            </button>
+                        </div>
+
+                        <!-- Study Mode Immediate Feedback -->
+                        <div id="study-feedback-box" class="feedback-box hidden">
+                            <div id="study-feedback-title" class="feedback-title"></div>
+                            <p id="study-feedback-explanation"></p>
+                        </div>
+                    </div>
+
+                    <!-- Desktop Footer Navigation -->
+                    <div class="desktop-q-footer">
+                        <button id="btn-prev-q" onclick="navigateQuestion(-1)" class="btn btn-secondary btn-sm">← Anterior</button>
+                        <button onclick="clearCurrentAnswer()" style="font-size:0.78rem;color:var(--text-muted);text-decoration:underline;">Limpar seleção</button>
+                        <button id="btn-next-q" onclick="navigateQuestion(1)" class="btn btn-primary btn-sm">Próxima →</button>
+                    </div>
+                </div>
+
+                <!-- Desktop Right Sidebar Navigator -->
+                <aside class="card desktop-nav-card" style="margin-bottom:0;">
+                    <div class="card-body">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--border-light);">
+                            <strong style="font-size:0.88rem;">Navegação</strong>
+                            <span id="nav-answered-counter" style="font-size:0.75rem;color:var(--text-muted);font-weight:700;">0/30</span>
+                        </div>
+                        <div id="question-nav-grid" class="nav-grid"></div>
+                        <button onclick="filterFlaggedOnlyToggle()" id="btn-filter-flagged" class="btn btn-secondary btn-sm" style="width:100%;margin-top:12px;">
+                            <span id="flagged-count-label">Marcadas para Revisão (0)</span>
+                        </button>
+                    </div>
+                </aside>
+            </div>
+
+            <!-- Fixed Mobile Thumb Navigation Bar -->
+            <div class="mobile-bottom-bar">
+                <button id="mob-prev-q" onclick="navigateQuestion(-1)" class="btn btn-secondary btn-sm" style="flex:1;">
+                    ← Anterior
+                </button>
+                <button onclick="openNavDrawer()" class="btn btn-secondary btn-sm" style="padding:7px 12px;" title="Grade de questões">
+                    <span id="mob-answered-pill">0/30</span>
+                </button>
+                <button id="mob-next-q" onclick="navigateQuestion(1)" class="btn btn-primary btn-sm" style="flex:1.2;">
+                    Próxima →
+                </button>
+            </div>
+        </section>
+
+        <!-- ==================== SCREEN 3: RESULTS ==================== -->
+        <section id="screen-results" class="hidden">
+            <div class="card">
+                <div id="result-banner-header" class="res-banner pass">
+                    <div class="res-flex">
+                        <div>
+                            <div id="result-status-badge" class="hero-pill">APROVADO NO SIMULADO</div>
+                            <h2 id="result-candidate-heading" class="hero-title">Parabéns!</h2>
+                            <p id="result-subtitle" class="hero-desc" style="color:rgba(255,255,255,0.92);">
+                                Você atingiu a nota mínima exigida pela Microsoft (700/1000).
+                            </p>
+                        </div>
+                        <div class="score-box">
+                            <div style="font-size:0.7rem;text-transform:uppercase;font-weight:700;opacity:0.85;">Pontuação Microsoft</div>
+                            <div id="result-ms-score" class="score-big">840</div>
+                            <div style="font-size:0.78rem;margin-top:4px;font-weight:600;">Mínimo: 700 (<span id="result-percent">84%</span>)</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card-body">
+                    <div class="kpi-grid" style="margin-bottom:16px;">
+                        <div class="kpi-box green">
+                            <div class="kpi-label">Acertos</div>
+                            <div id="stat-correct" class="kpi-val">0</div>
+                        </div>
+                        <div class="kpi-box" style="background:var(--rose-bg);border-color:var(--rose-border);">
+                            <div class="kpi-label" style="color:var(--rose);">Erros</div>
+                            <div id="stat-wrong" class="kpi-val" style="color:var(--rose);">0</div>
+                        </div>
+                        <div class="kpi-box">
+                            <div class="kpi-label">Total</div>
+                            <div id="stat-total" class="kpi-val">0</div>
+                        </div>
+                        <div class="kpi-box blue">
+                            <div class="kpi-label">Tempo</div>
+                            <div id="stat-time" class="kpi-val">00:00</div>
+                        </div>
+                    </div>
+
+                    <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;">
+                        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                            <button onclick="copyResultSummary()" class="btn btn-primary btn-sm">
+                                Copiar Resumo (Teams/WhatsApp)
+                            </button>
+                            <button onclick="openHistoryModal()" class="btn btn-secondary btn-sm">
+                                Ver Histórico
+                            </button>
+                        </div>
+                        <button onclick="resetToHome()" class="btn btn-soft btn-sm">
+                            Novo Simulado
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Domain Breakdown -->
+            <div class="card">
+                <div class="card-body">
+                    <h3 style="font-size:1rem;font-weight:800;margin-bottom:14px;">Desempenho por Domínio AB-900</h3>
+                    <div id="domain-breakdown-container"></div>
+                </div>
+            </div>
+
+            <!-- Paginated Detailed Answer Review -->
+            <div class="card">
+                <div class="card-body">
+                    <div class="section-head">
+                        <div>
+                            <h3 style="font-size:1rem;font-weight:800;">Gabarito Comentado</h3>
+                            <p style="font-size:0.75rem;color:var(--text-muted);">Exibição otimizada por lotes para máxima fluidez</p>
+                        </div>
+                        <div class="filter-tabs">
+                            <button onclick="setReviewFilter('all')" id="rev-filter-all" class="tab-btn active">Todas</button>
+                            <button onclick="setReviewFilter('wrong')" id="rev-filter-wrong" class="tab-btn">Erradas</button>
+                            <button onclick="setReviewFilter('flagged')" id="rev-filter-flagged" class="tab-btn">Marcadas</button>
+                        </div>
+                    </div>
+
+                    <div id="review-questions-list"></div>
+                    <div id="review-load-more-wrap" class="hidden" style="text-align:center;margin-top:12px;">
+                        <button onclick="loadMoreReview()" class="btn btn-secondary btn-sm">Carregar mais questões</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+    </main>
+
+    <footer class="footer">
+        Simulador AB-900 • Microsoft 365 Copilot &amp; Agent Administration Fundamentals • 100% Offline &amp; Mobile-First
+    </footer>
+
+    <script>
+        /* ==========================================================================
+           BANCO DE 72 QUESTÕES AB-900 (DOMÍNIOS 1, 2 E 3)
+           ========================================================================== */
+        const DEFAULT_QUESTIONS = [
+            // DOMÍNIO 1
+            { id: "AB900-01", domain: 1, question: "Um administrador precisa atribuir a licença do Microsoft 365 Copilot a um novo analista. Qual licença base elegível o usuário deve possuir antes que o complemento Microsoft 365 Copilot possa ser atribuído?", options: ["Microsoft 365 E3, E5, Business Standard ou Business Premium", "Apenas Microsoft 365 F1 ou Exchange Online Plan 1", "Qualquer plano gratuito do Microsoft 365 na Web", "Apenas Windows 365 Enterprise sem assinatura Office"], correct: [0], explanation: "O Microsoft 365 Copilot é uma licença complementar (add-on) que exige uma licença base qualificada, como Microsoft 365 E3, E5, Business Standard ou Business Premium (além de planos acadêmicos A3/A5 elegíveis)." },
+            { id: "AB900-02", domain: 1, question: "Qual mecanismo subjacente o Microsoft 365 Copilot utiliza para fundamentar (ground) suas respostas usando e-mails, reuniões, chats e documentos corporativos do usuário em tempo real?", options: ["Microsoft Graph e Índice Semântico", "Azure Active Directory Connect Sync", "Windows Server Update Services (WSUS)", "Microsoft Intune Endpoint Analytics"], correct: [0], explanation: "O Microsoft Graph conecta sinais de produtividade (e-mails, chats, arquivos, calendário) e o Índice Semântico cria um mapa sofisticado dos dados corporativos para que o Copilot recupere contexto relevante respeitando as permissões do usuário." },
+            { id: "AB900-03", domain: 1, question: "Sua organização deseja permitir que funcionários sem licença paga do Microsoft 365 Copilot utilizem IA generativa com proteção de dados corporativos (Enterprise Data Protection) para pesquisas na web. Qual recurso atende a essa necessidade?", options: ["Microsoft 365 Copilot Chat (anteriormente Bing Chat Enterprise)", "Copilot Studio Autonomous Agents", "SharePoint Advanced Management", "Microsoft Purview eDiscovery Premium"], correct: [0], explanation: "O Microsoft 365 Copilot Chat está incluído sem custo adicional nas assinaturas elegíveis do Microsoft 365, oferecendo chat baseado na web com Proteção de Dados Corporativos (EDP), sem acesso aos dados internos do Microsoft Graph." },
+            { id: "AB900-04", domain: 1, question: "Onde um administrador global ou de cobrança deve acessar para comprar, atribuir e gerenciar licenças do Microsoft 365 Copilot para grupos ou usuários individuais?", options: ["Centro de Administração do Microsoft 365 (Microsoft 365 Admin Center)", "Portal do Microsoft Purview", "Centro de Administração do Exchange (EAC)", "Microsoft Defender XDR Portal"], correct: [0], explanation: "A aquisição e atribuição de licenças (tanto direta quanto baseada em grupos do Microsoft Entra ID) é realizada no Centro de Administração do Microsoft 365 (admin.microsoft.com), na seção Cobrança > Licenças." },
+            { id: "AB900-05", domain: 1, question: "Qual serviço de identidade é obrigatório para autenticar usuários e aplicar políticas de Acesso Condicional ao Microsoft 365 Copilot e aos agentes corporativos?", options: ["Microsoft Entra ID", "Active Directory Lightweight Directory Services (AD LDS)", "Microsoft Purview Information Protection", "Azure DevOps Organizations"], correct: [0], explanation: "O Microsoft Entra ID (antigo Azure AD) é o provedor de identidade central do Microsoft 365, gerenciando autenticação, SSO, MFA e políticas de Acesso Condicional para o Copilot." },
+            { id: "AB900-06", domain: 1, question: "Como funciona o modelo de permissões do Microsoft 365 Copilot quando um usuário faz uma pergunta sobre documentos internos da empresa?", options: ["O Copilot herda estritamente as permissões existentes do usuário no Microsoft 365; ele nunca acessa arquivos aos quais o usuário não tenha permissão.", "O Copilot ignora permissões do SharePoint para fornecer a resposta mais completa possível.", "O Copilot cria uma cópia pública de todos os arquivos indexados no Índice Semântico.", "O administrador precisa conceder permissão manual arquivo por arquivo dentro do Copilot."], correct: [0], explanation: "Um princípio fundamental da arquitetura do Copilot é que ele opera dentro do limite de segurança do locatário e respeita rigorosamente as permissões já configuradas no SharePoint, OneDrive, Teams e Exchange para aquele usuário." },
+            { id: "AB900-07", domain: 1, question: "Qual afirmação descreve corretamente a diferença entre o armazenamento do OneDrive for Business e do SharePoint Online no ecossistema do Microsoft 365 Copilot?", options: ["O OneDrive armazena arquivos individuais/pessoais do trabalho de um usuário, enquanto o SharePoint armazena documentos colaborativos de equipes e sites da organização.", "O OneDrive não é indexado pelo Microsoft Graph, enquanto o SharePoint é.", "O SharePoint é usado apenas para e-mails, enquanto o OneDrive armazena gravações de reuniões.", "Apenas arquivos no OneDrive podem ser resumidos pelo Copilot no Word."], correct: [0], explanation: "Ambos são fundamentados pelo Microsoft Graph para o Copilot: o OneDrive é focado no armazenamento individual do colaborador e o SharePoint oferece bibliotecas compartilhadas de equipes, intranets e sites de projetos." },
+            { id: "AB900-08", domain: 1, question: "Uma empresa possui 500 usuários que precisam receber a licença do Microsoft 365 Copilot automaticamente sempre que entrarem no departamento de Vendas. Qual é a melhor prática administrativa?", options: ["Configurar o licenciamento baseado em grupo (Group-based licensing) no Microsoft Entra ID / M365 Admin Center vinculado a um grupo dinâmico de Vendas.", "Atribuir manualmente as licenças via PowerShell toda segunda-feira.", "Criar um agente no Copilot Studio para aprovar faturas de licença.", "Habilitar o autoatendimento irrestrito de licenças sem aprovação."], correct: [0], explanation: "O licenciamento baseado em grupos permite atribuir licenças do Microsoft 365 Copilot automaticamente a todos os membros de um grupo de segurança ou grupo dinâmico do Microsoft Entra ID." },
+            { id: "AB900-09", domain: 1, question: "Quais são DOIS requisitos técnicos essenciais nos aplicativos clientes do Microsoft 365 para que os recursos integrados do Copilot (Word, Excel, PowerPoint, Outlook) funcionem corretamente? (Selecione DUAS opções)", options: ["Os usuários devem estar no Canal Atual (Current Channel) ou Canal Empresarial Mensal (Monthly Enterprise Channel) do Microsoft 365 Apps.", "Os arquivos do Office devem estar salvos no OneDrive ou SharePoint (AutoSave ativado) para recursos como Copilot no Word/Excel.", "Os dispositivos clientes devem executar exclusivamente Linux Ubuntu.", "O Exchange Server 2013 local deve ser o servidor principal de caixas de correio."], correct: [0, 1], explanation: "Para o funcionamento completo dos recursos in-app do Copilot, os aplicativos do Microsoft 365 devem estar atualizados (Current Channel ou Monthly Enterprise Channel) e os documentos precisam estar hospedados na nuvem (OneDrive/SharePoint) com salvamento automático." },
+            { id: "AB900-10", domain: 1, question: "Qual componente do Microsoft 365 Copilot garante que os prompts enviados pelos usuários e as respostas geradas NÃO sejam usados para treinar os modelos de linguagem fundamentais (LLMs) públicos da Microsoft?", options: ["Compromissos de Privacidade e Segurança de Dados Corporativos (Enterprise Data Protection - EDP) dentro do limite do locatário.", "Windows Defender Firewall com Segurança Avançada.", "Microsoft Authenticator Passwordless Sign-in.", "Azure Bastion Host."], correct: [0], explanation: "A Microsoft garante contratualmente e arquiteturalmente que os prompts, respostas e dados acessados via Microsoft Graph permanecem isolados no locatário do cliente e nunca são usados para treinar os LLMs base." },
+            { id: "AB900-11", domain: 1, question: "Qual função administrativa integrada do Microsoft Entra ID segue o princípio do menor privilégio para gerenciar configurações do Copilot no Centro de Administração do Microsoft 365 sem conceder direitos de Administrador Global?", options: ["Administrador de IA (AI Administrator)", "Administrador de Cobrança (Billing Administrator)", "Leitor de Segurança (Security Reader)", "Administrador de Impressoras (Printer Administrator)"], correct: [0], explanation: "A função 'AI Administrator' (Administrador de IA) foi projetada especificamente para gerenciar configurações corporativas do Copilot, agentes e serviços de IA no M365 Admin Center sem precisar da função de Administrador Global." },
+            { id: "AB900-12", domain: 1, question: "Durante uma reunião no Microsoft Teams, um usuário solicita ao Copilot: 'Liste os itens de ação discutidos nos últimos 15 minutos'. Onde o Copilot obtém essas informações?", options: ["Na transcrição em tempo real da reunião do Teams armazenada no serviço do Teams/Exchange.", "No histórico de navegação do Microsoft Edge de todos os participantes.", "Nos logs de auditoria do Microsoft Entra ID.", "Nas políticas de retenção do Microsoft Purview."], correct: [0], explanation: "O Copilot no Microsoft Teams utiliza a transcrição da reunião (gerada durante a sessão) para resumir discussões, identificar decisões e extrair itens de ação." },
+            { id: "AB900-13", domain: 1, question: "O que acontece quando um usuário cria uma reunião no Microsoft Teams com a opção 'Transcrição' desabilitada pela política de reunião do Teams do administrador?", options: ["O Copilot no Teams não poderá resumir ou responder perguntas sobre o áudio falado daquela reunião após o término.", "O Copilot grava a tela do computador de todos os participantes automaticamente.", "O Copilot ignora a política do administrador e ativa a transcrição oculta.", "A reunião é cancelada automaticamente pelo Microsoft Graph."], correct: [0], explanation: "O Copilot no Teams depende da transcrição (ou da configuração 'Sem transcrição, apenas durante a reunião' quando habilitada pelo admin). Se a política bloquear completamente a transcrição, o Copilot não terá texto para processar." },
+            { id: "AB900-14", domain: 1, question: "Qual ferramenta de gerenciamento de dispositivos pode ser usada para implantar e configurar canais de atualização do Microsoft 365 Apps para habilitar o Copilot nas estações de trabalho Windows?", options: ["Microsoft Intune", "Microsoft Purview Compliance Manager", "Azure Sentinel Playbooks", "Power Automate Desktop"], correct: [0], explanation: "O Microsoft Intune permite gerenciar perfis de configuração e implantação do Microsoft 365 Apps (Office), garantindo que os usuários estejam nos canais de atualização suportados pelo Copilot." },
+            { id: "AB900-15", domain: 1, question: "O que é o Índice Semântico para Copilot (Semantic Index for Copilot)?", options: ["Um mapa sofisticado dos dados corporativos e relacionamentos que interpreta intenções além de palavras-chave exatas, respeitando as permissões de segurança.", "Um banco de dados SQL público compartilhado entre todas as empresas que usam Office 365.", "Uma ferramenta para apagar arquivos antigos do SharePoint automaticamente.", "Um antivírus integrado ao Microsoft Outlook."], correct: [0], explanation: "O Índice Semântico funciona em conjunto com o Microsoft Graph para compreender o significado conceitual e as relações entre documentos, pessoas e e-mails, melhorando drasticamente a relevância das respostas do Copilot." },
+            { id: "AB900-16", domain: 1, question: "Qual aplicativo do Microsoft 365 permite que o Copilot analise tabelas estruturadas, gere fórmulas complexas, crie gráficos dinâmicos e identifique tendências em planilhas?", options: ["Microsoft Excel", "Microsoft Forms", "Microsoft Planner", "Microsoft Sway"], correct: [0], explanation: "O Copilot no Excel ajuda os usuários a analisar dados em tabelas estruturadas, criar colunas de fórmulas, destacar anomalias e gerar visualizações." },
+            { id: "AB900-17", domain: 1, question: "Quais são DOIS benefícios da integração entre o Microsoft Loop e o Microsoft 365 Copilot? (Selecione DUAS opções)", options: ["Permite cocriação colaborativa em tempo real onde várias pessoas iteram em prompts e conteúdos gerados pelo Copilot.", "Os componentes do Loop podem ser incorporados no Teams e Outlook mantendo o conteúdo sincronizado.", "Substitui completamente a necessidade do Microsoft Entra ID.", "Permite hospedar máquinas virtuais Linux dentro de páginas do Loop."], correct: [0, 1], explanation: "O Copilot no Loop permite que equipes realizem brainstorming, resumam páginas colaborativas e incorporem componentes dinâmicos em chats do Teams e e-mails do Outlook." },
+            { id: "AB900-18", domain: 1, question: "Uma empresa utiliza caixas de correio hospedadas em um servidor Exchange Server local (on-premises) sem caixa de correio na nuvem do Exchange Online. Qual é o impacto no Microsoft 365 Copilot?", options: ["O Copilot no Outlook e os recursos baseados em e-mail/calendário no Graph não funcionarão para esses usuários, pois exigem caixas de correio no Exchange Online.", "Todos os recursos do Copilot funcionam normalmente sem nenhuma limitação.", "O Copilot migra automaticamente os e-mails locais para o OneDrive.", "O Copilot funciona apenas se o usuário instalar o Internet Explorer 11."], correct: [0], explanation: "Para que o Copilot acesse e-mails, calendários e funcione no Outlook, o usuário precisa ter sua caixa de correio primária hospedada no Exchange Online." },
+            { id: "AB900-19", domain: 1, question: "Qual aplicativo funciona como o ponto central unificado onde os usuários interagem com o Copilot Chat, acessam agentes e encontram arquivos recentes resumidos pela IA?", options: ["Aplicativo Microsoft 365 Copilot (anteriormente aplicativo Microsoft 365 / Office)", "Microsoft Visio Viewer", "Windows Notepad", "Azure Storage Explorer"], correct: [0], explanation: "O aplicativo Microsoft 365 Copilot (na web, desktop e mobile) atua como a interface central para o Copilot Chat, Business Chat e agentes da organização." },
+            { id: "AB900-20", domain: 1, question: "Ao avaliar a prontidão técnica de um locatário para o Microsoft 365 Copilot, qual tipo de conta de usuário NÃO é suportado para receber uma licença do Copilot?", options: ["Contas de convidado (Guest users / B2B) externas ao locatário", "Usuários membros nativos sincronizados via Entra Connect", "Usuários membros criados diretamente na nuvem no Entra ID", "Usuários com autenticação multifator (MFA) ativada"], correct: [0], explanation: "Licenças do Microsoft 365 Copilot só podem ser atribuídas a contas de usuários membros (internos) do locatário no Microsoft Entra ID, não sendo suportadas para contas de convidados (B2B)." },
+            { id: "AB900-21", domain: 1, question: "Qual recurso do Microsoft 365 permite que o Copilot no PowerPoint gere uma apresentação completa com estrutura de tópicos, notas do orador e imagens a partir de um documento existente?", options: ["Recurso 'Criar uma apresentação a partir de [arquivo]' referenciando um documento do Word", "Exportação direta de logs do Azure Monitor", "Conversão de bancos de dados Access para PDF", "Sincronização via FTP com o SharePoint"], correct: [0], explanation: "No PowerPoint, o usuário pode pedir ao Copilot para criar uma apresentação com base em um documento do Word armazenado no OneDrive/SharePoint, transformando texto em slides estruturados." },
+            { id: "AB900-22", domain: 1, question: "O que significa dizer que o Microsoft 365 Copilot é 'grounded' (fundamentado) nos dados de negócios do usuário?", options: ["Significa que o LLM recebe contexto relevante e autorizado do Microsoft Graph antes de formular a resposta, reduzindo alucinações e trazendo dados reais da empresa.", "Significa que o serviço fica offline durante o horário comercial.", "Significa que os dados da empresa são enviados para redes sociais públicas.", "Significa que o modelo foi treinado exclusivamente com código C++."], correct: [0], explanation: "Grounding (fundamentação) é o processo de consultar o Microsoft Graph e o Índice Semântico para fornecer ao modelo de linguagem informações atualizadas e específicas da organização às quais o usuário tem acesso." },
+            { id: "AB900-23", domain: 1, question: "Qual serviço de rede da Microsoft é recomendado para otimizar a conectividade dos clientes ao Microsoft 365 Copilot e evitar gargalos de latência?", options: ["Seguir os Princípios de Conectividade de Rede do Microsoft 365 (saída local direta sem inspeção SSL profunda nos endpoints do M365)", "Roteamento de todo o tráfego através de uma VPN centralizada em outro continente", "Bloqueio de tráfego WebSocket na porta 443", "Uso obrigatório de proxy HTTP legado sem suporte a HTTP/2"], correct: [0], explanation: "O Copilot exige conexões de baixa latência (incluindo WebSockets). Os princípios de conectividade do M365 recomendam saída direta para a internet (local breakout) e evitar inspeção de pacotes SSL nos endpoints confiáveis do M365." },
+            { id: "AB900-24", domain: 1, question: "Qual ferramenta no Centro de Administração do Microsoft 365 ajuda os administradores a verificar rapidamente se o locatário atende aos pré-requisitos técnicos de implantação do Copilot?", options: ["Guias de implantação / Assistente de configuração do Microsoft 365 Copilot (Setup Guides)", "Gerenciador de Dispositivos do Windows", "Editor de Registro (Regedit)", "Monitor de Recursos do Windows Server"], correct: [0], explanation: "O Microsoft 365 Admin Center oferece o Guia de Configuração do Microsoft 365 Copilot, que orienta o administrador na verificação de licenças, canais do Office e permissões." },
+
+            // DOMÍNIO 2
+            { id: "AB900-25", domain: 2, question: "Qual é o maior risco de segurança de dados (Oversharing) ao implantar o Microsoft 365 Copilot sem uma revisão prévia das permissões do SharePoint?", options: ["O Copilot pode descobrir e resumir documentos sensíveis que estavam compartilhados amplamente (ex: 'Todos exceto usuários externos') e que antes passavam despercebidos.", "O Copilot altera as senhas de todos os administradores do Entra ID.", "O Copilot exclui permanentemente sites do SharePoint com mais de 5 anos.", "O Copilot envia anexos confidenciais automaticamente para concorrentes externos."], correct: [0], explanation: "O Copilot não cria novas permissões, mas acelera a descoberta de informações. Se arquivos confidenciais (como folhas de pagamento) estiverem acessíveis a toda a empresa por má configuração ('oversharing'), o Copilot poderá trazê-los nas respostas." },
+            { id: "AB900-26", domain: 2, question: "Como os Rótulos de Confidencialidade (Sensitivity Labels) do Microsoft Purview protegem os dados quando o Microsoft 365 Copilot gera novos conteúdos?", options: ["O Copilot herda automaticamente o rótulo de confidencialidade mais restritivo dos arquivos referenciados quando cria um novo documento ou resposta.", "O Copilot remove todos os rótulos de confidencialidade para facilitar a leitura.", "Os rótulos de confidencialidade impedem que qualquer usuário use o Copilot no Word.", "Os rótulos funcionam apenas em arquivos compactados ZIP."], correct: [0], explanation: "Quando o Copilot cria conteúdo com base em arquivos protegidos por rótulos de confidencialidade do Purview, ele exibe o rótulo na citação e aplica automaticamente o rótulo mais restritivo ao novo arquivo gerado." },
+            { id: "AB900-27", domain: 2, question: "Se um documento no SharePoint possui um Rótulo de Confidencialidade com criptografia aplicada, e um usuário tem permissão de 'Leitura' (VIEW), mas NÃO tem permissão de 'Extração' (EXTRACT), o que acontece quando esse usuário pede ao Copilot para resumir o documento?", options: ["O Copilot respeita os direitos de uso da criptografia e recusa-se a resumir ou extrair conteúdo desse documento.", "O Copilot descriptografa o arquivo e exibe o texto completo no chat.", "O Copilot solicita a senha do administrador para liberar o arquivo.", "O arquivo é movido automaticamente para a lixeira do OneDrive."], correct: [0], explanation: "Para que o Copilot processe um arquivo criptografado por Rótulo de Confidencialidade, o usuário precisa ter os direitos de uso VIEW e EXTRACT concedidos na proteção do documento." },
+            { id: "AB900-28", domain: 2, question: "Qual recurso do SharePoint Advanced Management (SAM) permite impedir que o Microsoft 365 Copilot indexe e recupere conteúdo de sites específicos de alto sigilo (como sites de Fusões e Aquisições), sem alterar as permissões de acesso direto dos membros?", options: ["Descoberta de Conteúdo Restrita (Restricted Content Discovery - RCD)", "Controle de Acesso Restrito do SharePoint (Restricted Access Control - RAC)", "Versionamento Principal de Biblioteca", "Fluxo de Aprovação do Power Automate"], correct: [0], explanation: "O Restricted Content Discovery (RCD) impede que o conteúdo de sites selecionados apareça nas pesquisas organizacionais e no Microsoft 365 Copilot, mantendo o acesso normal para os usuários que visitam o site diretamente." },
+            { id: "AB900-29", domain: 2, question: "Qual é a diferença entre Controle de Acesso Restrito (RAC) e Descoberta de Conteúdo Restrita (RCD) no SharePoint Advanced Management?", options: ["O RAC restringe o acesso ao site inteiro apenas aos membros de um grupo de segurança específico; o RCD apenas oculta o site da descoberta do Copilot e da pesquisa ampla.", "O RAC é gratuito para todos os planos, enquanto o RCD exige licença Windows Server.", "O RAC funciona apenas no Exchange, enquanto o RCD funciona apenas no Teams.", "Não há diferença; ambos executam exatamente a mesma ação."], correct: [0], explanation: "O Restricted Access Control (RAC) bloqueia o acesso direto ao site do SharePoint para qualquer pessoa fora da lista/grupo permitido. Já o Restricted Content Discovery (RCD) apenas remove o site do alcance de descoberta do Copilot e da busca global." },
+            { id: "AB900-30", domain: 2, question: "Um oficial de conformidade precisa investigar quais prompts os funcionários enviaram ao Microsoft 365 Copilot e quais arquivos foram referenciados nas respostas. Quais DUAS soluções do Microsoft Purview atendem a esse requisito? (Selecione DUAS opções)", options: ["Microsoft Purview Audit (Logs de Auditoria de interações do Copilot)", "Microsoft Purview eDiscovery (Pesquisa e exportação de interações do Copilot)", "Microsoft Intune Autopilot", "Azure Virtual Desktop Insights"], correct: [0, 1], explanation: "As interações com o Copilot (prompts, respostas e documentos referenciados) são registradas no Microsoft Purview Audit e podem ser pesquisadas, colocadas em retenção legal e exportadas via Microsoft Purview eDiscovery." },
+            { id: "AB900-31", domain: 2, question: "Qual recurso do Microsoft Purview ajuda as organizações a descobrir riscos de IA, monitorar prompts sensíveis enviados a aplicativos de IA e visualizar recomendações de proteção de dados para o Copilot em um painel único?", options: ["Microsoft Purview Data Security Posture Management (DSPM) for AI (antigo AI Hub)", "Microsoft Purview Records Management", "Azure Cost Management", "Windows Update for Business"], correct: [0], explanation: "O DSPM for AI (Gerenciamento da Postura de Segurança de Dados para IA) no portal do Microsoft Purview oferece visibilidade centralizada sobre uso de IA, detecção de dados confidenciais em prompts e políticas recomendadas." },
+            { id: "AB900-32", domain: 2, question: "Como uma empresa pode garantir que as conversas dos usuários com o Microsoft 365 Copilot sejam excluídas automaticamente após 90 dias para atender às regulamentações de privacidade?", options: ["Configurando uma Política de Retenção do Microsoft Purview específica para o local 'Interações do Microsoft 365 Copilot' (Copilot experiences).", "Configurando uma regra de transporte no Exchange Online.", "Desativando o histórico do navegador Edge via GPO.", "Excluindo as contas de usuário a cada trimestre."], correct: [0], explanation: "O Microsoft Purview Data Lifecycle Management permite criar políticas de retenção e exclusão dedicadas às interações do Copilot e agentes, definindo por quanto tempo os prompts e respostas são mantidos." },
+            { id: "AB900-33", domain: 2, question: "Qual recurso do Microsoft Purview detecta e bloqueia violações de conformidade regulatória ou conduta inadequada (como assédio ou vazamento de informações privilegiadas) nas interações entre funcionários e o Microsoft 365 Copilot?", options: ["Conformidade de Comunicação (Communication Compliance)", "Gerenciamento de Privileged Identity (PIM)", "Azure DDoS Protection", "Microsoft Defender for Endpoint"], correct: [0], explanation: "O Microsoft Purview Communication Compliance analisa prompts e respostas do Copilot em busca de linguagem ofensiva, riscos regulatórios ou compartilhamento indevido de segredos comerciais." },
+            { id: "AB900-34", domain: 2, question: "Qual relatório no SharePoint Admin Center permite identificar rapidamente quais sites possuem links compartilhados com 'Todos exceto usuários externos' (EEEU) ou links anônimos ('Qualquer pessoa') antes de habilitar o Copilot?", options: ["Relatórios de Governança de Acesso a Dados (Data Access Governance - DAG reports)", "Relatório de Uso do Microsoft Project", "Log de Erros do Windows Defender", "Painel de Integridade do Azure DNS"], correct: [0], explanation: "Os relatórios de Data Access Governance (DAG) no SharePoint Admin Center identificam sites com compartilhamento amplo (EEEU, links 'Qualquer pessoa' e arquivos rotulados) para remediar o oversharing." },
+            { id: "AB900-35", domain: 2, question: "Como as políticas de Prevenção contra Perda de Dados (DLP) do Microsoft Purview podem proteger documentos sensíveis contra o processamento pelo Microsoft 365 Copilot?", options: ["Políticas DLP podem impedir que o Copilot processe e resuma arquivos que contenham determinados Rótulos de Confidencialidade ou Tipos de Informações Confidenciais (SITs).", "Políticas DLP desligam o computador do usuário se ele abrir o Copilot.", "Políticas DLP convertem todos os arquivos PDF em imagens JPEG.", "Políticas DLP não possuem nenhuma integração com o Microsoft 365 Copilot."], correct: [0], explanation: "O Microsoft Purview DLP inclui controles específicos para o Microsoft 365 Copilot que permitem bloquear o processamento de arquivos com rótulos de confidencialidade específicos como fonte de fundamentação." },
+            { id: "AB900-36", domain: 2, question: "O que é o recurso 'Revisões de Acesso ao Site' (Site Access Reviews) no SharePoint Advanced Management?", options: ["Um fluxo automatizado que solicita aos proprietários dos sites que revisem e certifiquem periodicamente as permissões de acesso de seus sites para evitar compartilhamento excessivo.", "Uma ferramenta para avaliar o desempenho visual de páginas web.", "Um sistema de votação para escolher o logotipo da empresa.", "Um backup automático de máquinas virtuais do Azure."], correct: [0], explanation: "O Site Access Reviews delega aos proprietários dos sites do SharePoint a responsabilidade de auditar e confirmar se os grupos e usuários com acesso ainda precisam dessas permissões, reduzindo riscos de exposição ao Copilot." },
+            { id: "AB900-37", domain: 2, question: "Uma empresa deseja aplicar políticas de Acesso Condicional do Microsoft Entra ID para exigir autenticação multifator (MFA) e dispositivo compatível (Intune) sempre que um usuário acessar o Microsoft 365 Copilot. Qual aplicativo de nuvem deve ser selecionado na política?", options: ["Microsoft 365 / Office 365 (e os aplicativos associados ao Copilot)", "Azure DevOps", "Dynamics 365 Marketing", "Windows Store for Business"], correct: [0], explanation: "As políticas de Acesso Condicional aplicadas ao aplicativo de nuvem 'Office 365' (ou aplicativos específicos do Copilot no Entra ID) protegem o acesso às experiências do Microsoft 365 Copilot." },
+            { id: "AB900-38", domain: 2, question: "Quais são DUAS ações recomendadas na fase 'Preparar Dados' (Data Readiness) antes de uma implantação em larga escala do Microsoft 365 Copilot? (Selecione DUAS opções)", options: ["Executar relatórios de Governança de Acesso a Dados (DAG) para detectar sites supercompartilhados.", "Implementar e aplicar Rótulos de Confidencialidade do Microsoft Purview aos documentos críticos.", "Conceder acesso de 'Proprietário do Site' a todos os estagiários da empresa.", "Desativar todos os logs de auditoria do Microsoft Purview."], correct: [0, 1], explanation: "A preparação de dados para o Copilot envolve identificar e remediar permissões excessivas (via relatórios DAG e SharePoint Advanced Management) e classificar/proteger arquivos sensíveis com rótulos do Purview." },
+            { id: "AB900-39", domain: 2, question: "Se um usuário fizer uma pergunta ao Copilot e a resposta incluir trechos de um e-mail confidencial, onde ficam armazenados os registros de auditoria dessa interação para fins de conformidade?", options: ["Na caixa de correio oculta do usuário no Exchange Online (Substrato), acessível pelo Purview Audit e eDiscovery.", "Em um arquivo de texto na área de trabalho do computador do usuário.", "Nos servidores públicos da OpenAI.", "No cache local do roteador Wi-Fi."], correct: [0], explanation: "As mensagens de prompt e resposta do Copilot são armazenadas na região de substrato da caixa de correio do usuário no Exchange Online, permitindo que todas as ferramentas de conformidade do Purview (retenção, auditoria, eDiscovery) funcionem nativamente." },
+            { id: "AB900-40", domain: 2, question: "Qual configuração do locatário do SharePoint ajuda a evitar que novos sites criados por usuários sejam compartilhados amplamente por padrão com toda a organização?", options: ["Alterar o tipo de link de compartilhamento padrão de 'Todos na organização' para 'Pessoas específicas' ou 'Pessoas com acesso existente'.", "Habilitar o acesso anônimo global para todos os sites.", "Desativar a lixeira do SharePoint.", "Permitir que usuários externos criem sites sem aprovação."], correct: [0], explanation: "Definir o link padrão de compartilhamento do SharePoint/OneDrive como 'Pessoas com acesso existente' ou 'Pessoas específicas' impede a criação acidental de links amplos que poderiam ser descobertos pelo Copilot." },
+            { id: "AB900-41", domain: 2, question: "Qual recurso do Microsoft Purview Information Protection permite classificar e rotular automaticamente documentos no SharePoint que contêm números de CPF, cartões de crédito ou chaves de API antes que o Copilot os utilize?", options: ["Políticas de Rotulagem Automática (Auto-labeling policies) baseadas em Tipos de Informações Confidenciais (SITs)", "Políticas de Senha do Active Directory", "Regras de Encaminhamento do Outlook", "Alertas de Integridade do Serviço"], correct: [0], explanation: "As políticas de Auto-labeling do Microsoft Purview verificam arquivos em repouso no SharePoint e OneDrive e aplicam automaticamente rótulos de confidencialidade e criptografia com base em padrões (SITs) ou classificadores treináveis." },
+            { id: "AB900-42", domain: 2, question: "Uma organização deseja bloquear o acesso de usuários ao recurso 'Pesquisa na Web' (Web Grounding) dentro do Microsoft 365 Copilot para evitar que trechos das consultas dos usuários sejam enviados ao serviço de busca do Bing. Onde o administrador configura isso?", options: ["Na política 'Permitir pesquisa na web no Copilot' via Serviço de Política de Nuvem do Microsoft 365 (Cloud Policy) ou controles de privacidade no Admin Center.", "Desinstalando o Microsoft Edge de todos os servidores.", "Bloqueando a porta 25 (SMTP) no firewall.", "Excluindo todas as equipes do Microsoft Teams."], correct: [0], explanation: "Os administradores podem controlar a fundamentação na web (Web search in Copilot) usando o Cloud Policy Service para Microsoft 365 ou os controles dedicados do Copilot no M365 Admin Center." },
+            { id: "AB900-43", domain: 2, question: "Como o Microsoft Purview Gerenciamento de Riscos Internos (Insider Risk Management) pode auxiliar na segurança do uso do Copilot?", options: ["Detectando indicadores de risco, como usuários realizando prompts incomuns para exfiltrar dados sensíveis ou baixando grandes volumes de arquivos após interagir com o Copilot.", "Bloqueando a entrada de visitantes físicos no prédio da empresa.", "Atualizando os drivers de placa de vídeo automaticamente.", "Gerenciando licenças de software de terceiros."], correct: [0], explanation: "O Insider Risk Management correlaciona sinais de atividade do Copilot com ações de exfiltração de dados (como download em massa ou envio para e-mail pessoal) para identificar riscos internos." },
+            { id: "AB900-44", domain: 2, question: "Qual ferramenta do SharePoint Advanced Management ajuda a gerenciar o ciclo de vida de sites abandonados ou inativos para que dados desatualizados não poluam as respostas do Copilot?", options: ["Políticas de Ciclo de Vida do Site Inativo (Inactive Site Policies)", "Gerenciador de Tarefas do Windows", "Assistente de Migração do SharePoint (SPMT)", "Power BI Gateway"], correct: [0], explanation: "As políticas de sites inativos no SharePoint Advanced Management detectam sites sem atividade recente, notificam os proprietários e podem arquivá-los ou defini-los como somente leitura, mantendo a base de conhecimento do Copilot limpa." },
+            { id: "AB900-45", domain: 2, question: "Quando um usuário utiliza o Microsoft 365 Copilot com a pesquisa na web ativada, como as consultas enviadas ao serviço de pesquisa da Bing são tratadas em termos de privacidade?", options: ["As consultas são desidentificadas (removendo identidade do usuário e do locatário), não são vinculadas ao perfil de anúncios da Microsoft e não são compartilhadas com anunciantes.", "O nome completo e o CPF do usuário são publicados nos resultados públicos do Bing.", "Todas as consultas são vendidas para empresas de marketing.", "O documento inteiro do Word é enviado para o motor de busca público."], correct: [0], explanation: "Quando o Copilot gera consultas de pesquisa na web, ele envia apenas termos curtos desidentificados (sem identidade do usuário ou da empresa) por meio de uma conexão segura, sem rastreamento publicitário." },
+            { id: "AB900-46", domain: 2, question: "Qual é o impacto de habilitar o 'Arquivo do Microsoft 365' (Microsoft 365 Archive) em um site do SharePoint antigo em relação ao Microsoft 365 Copilot?", options: ["O conteúdo de sites arquivados fica fora do índice ativo do Copilot e da pesquisa padrão, reduzindo ruídos e custos de armazenamento enquanto preserva os dados para conformidade.", "O site é excluído permanentemente sem possibilidade de restauração.", "O site passa a ter prioridade máxima nas respostas do Copilot.", "Todos os arquivos do site são enviados por e-mail para o Administrador Global."], correct: [0], explanation: "Sites movidos para o Microsoft 365 Archive permanecem seguros e sujeitos às políticas do Purview, mas não aparecem nas respostas do Copilot nem nos resultados de pesquisa ativa." },
+            { id: "AB900-47", domain: 2, question: "Qual recurso do Microsoft Purview permite aplicar marcas d'água digitais, cabeçalhos e rodapés dinâmicos automaticamente quando documentos são classificados como 'Altamente Confidencial'?", options: ["Marcação de Conteúdo (Content Marking) nas configurações de Rótulos de Confidencialidade", "Bloqueio de Dispositivos USB no Intune", "Filtro Anti-Spam do Defender for Office 365", "Balanceamento de Carga do Azure"], correct: [0], explanation: "As configurações de Rótulos de Confidencialidade incluem Marcação de Conteúdo (cabeçalhos, rodapés e marcas d'água) além da criptografia, reforçando visualmente a classificação dos arquivos." },
+            { id: "AB900-48", domain: 2, question: "Um administrador precisa impedir que um grupo específico de usuários utilize o Microsoft 365 Copilot Chat (a versão gratuita incluída no plano M365) no aplicativo Microsoft 365 e no Teams. Como isso pode ser feito?", options: ["Fixando/desafixando o aplicativo via políticas de configuração de aplicativos no M365 Admin Center ou desabilitando o plano de serviço correspondente na licença do usuário.", "Removendo o protocolo TCP/IP dos computadores dos usuários.", "Excluindo o domínio DNS da empresa.", "Alterando o fuso horário do locatário."], correct: [0], explanation: "O acesso e a visibilidade do Microsoft 365 Copilot Chat podem ser gerenciados pelos administradores no M365 Admin Center (Configurações > Copilot) e pelas políticas de aplicativos." },
+
+            // DOMÍNIO 3
+            { id: "AB900-49", domain: 3, question: "Qual plataforma low-code da Microsoft permite criar, personalizar, testar e publicar agentes personalizados (declarative agents e custom engine agents) que se conectam a fontes de dados internas e externas?", options: ["Microsoft Copilot Studio", "Microsoft Intune Admin Center", "Azure Resource Mover", "Microsoft Defender for Cloud Apps"], correct: [0], explanation: "O Microsoft Copilot Studio é a ferramenta gráfica completa para criar e gerenciar agentes personalizados e estender o Microsoft 365 Copilot com conhecimento específico, ações e fluxos." },
+            { id: "AB900-50", domain: 3, question: "O que é um 'Agente Declarativo' (Declarative Agent) no ecossistema do Microsoft 365 Copilot?", options: ["Uma versão especializada do Microsoft 365 Copilot configurada com instruções personalizadas, conhecimento específico (ex: sites do SharePoint) e ações/conectores, operando sobre o mesmo orquestrador do Copilot.", "Um script PowerShell que reinicia servidores Windows à noite.", "Um firewall de rede que bloqueia tráfego externo.", "Um certificado digital SSL emitido por uma autoridade certificadora."], correct: [0], explanation: "Agentes declarativos aproveitam a mesma infraestrutura, orquestrador e modelos do Microsoft 365 Copilot, mas são personalizados com instruções, conhecimento delimitado (grounding) e ações específicas para um domínio de negócios (ex: Agente de RH)." },
+            { id: "AB900-51", domain: 3, question: "Onde o administrador gerencia quais agentes (criados pela organização, pela Microsoft ou por parceiros) estão disponíveis, aprovados ou bloqueados para os usuários no Microsoft 365?", options: ["No Centro de Administração do Microsoft 365, em Copilot > Agentes (ou Aplicativos Integrados / Integrated Apps)", "No Gerenciador de Credenciais do Painel de Controle do Windows", "No Centro de Administração do Viva Engage apenas", "No Azure Key Vault"], correct: [0], explanation: "O M365 Admin Center possui a seção dedicada 'Copilot' e 'Aplicativos Integrados' onde os administradores aprovam, implantam para grupos específicos ou bloqueiam agentes." },
+            { id: "AB900-52", domain: 3, question: "Qual experiência simplificada dentro do próprio aplicativo Microsoft 365 Copilot permite que usuários finais criem rapidamente agentes declarativos usando linguagem natural sem precisar abrir o portal completo do Copilot Studio?", options: ["Copilot Studio Agent Builder (Construtor de Agentes leve integrado ao M365 Copilot)", "Visual Studio Enterprise C++ Compiler", "SQL Server Management Studio (SSMS)", "Azure CLI Bash Shell"], correct: [0], explanation: "O Agent Builder (integrado diretamente na interface do M365 Copilot e SharePoint) permite que makers criem agentes declarativos rapidamente apontando para pastas/sites do SharePoint e definindo instruções em linguagem natural." },
+            { id: "AB900-53", domain: 3, question: "Como são cobrados os agentes compartilhados com usuários que NÃO possuem uma licença paga do Microsoft 365 Copilot (por exemplo, usuários usando agentes via Copilot Chat)?", options: ["Por meio do modelo pré-pago (Pay-As-You-Go) vinculado a uma assinatura do Azure, medido pelo consumo de mensagens/créditos do Copilot Studio.", "São sempre 100% ilimitados e gratuitos sem necessidade de assinatura Azure ou pacote de mensagens.", "Cobram uma taxa fixa por megabyte de memória RAM do computador do usuário.", "Usuários sem licença M365 Copilot nunca podem interagir com agentes em nenhuma hipótese."], correct: [0], explanation: "Usuários com licença M365 Copilot têm uso incluído de agentes no M365; já para usuários sem licença M365 Copilot, o consumo de agentes no Copilot Chat é cobrado via modelo Pay-As-You-Go (PAYG) do Azure ou pacotes de capacidade do Copilot Studio." },
+            { id: "AB900-54", domain: 3, question: "Qual recurso permite conectar dados externos de terceiros (como ServiceNow, Confluence, Jira ou bancos de dados SQL locais) ao Índice Semântico para que o Microsoft 365 Copilot possa pesquisar e citar essas informações?", options: ["Conectores Microsoft Graph (Microsoft Graph Connectors)", "Conectores de Rede Privada Virtual (VPN)", "Adaptadores de Área de Trabalho Remota (RDP)", "Extensões de Tema do Microsoft Edge"], correct: [0], explanation: "Os Conectores Microsoft Graph ingerem dados externos no Microsoft Graph e no Índice Semântico (respeitando ACLs de permissão da fonte), permitindo que o Copilot fundamente suas respostas com dados fora do M365." },
+            { id: "AB900-55", domain: 3, question: "Qual ferramenta de análise no Centro de Administração do Microsoft 365 e no Viva Insights fornece métricas sobre adoção do Copilot, usuários ativos por aplicativo (Teams, Word, Outlook) e estimativa de tempo economizado?", options: ["Painel de Adoção do Microsoft 365 Copilot (Copilot Dashboard no Viva Insights e Relatórios de Uso no M365 Admin Center)", "Monitor de Desempenho do Windows (PerfMon)", "Relatório de Falhas do Windows Update", "Azure Traffic Manager Analytics"], correct: [0], explanation: "Os administradores acompanham a adoção através dos Relatórios de Uso do Copilot no M365 Admin Center e do Microsoft Copilot Dashboard (alimentado pelo Viva Insights)." },
+            { id: "AB900-56", domain: 3, question: "Um criador (maker) desenvolveu um agente no SharePoint a partir de uma biblioteca de documentos de Políticas de RH. Quando ele compartilha esse agente com os colegas de equipe, como as permissões dos documentos são tratadas?", options: ["O agente respeita as permissões subjacentes do SharePoint; cada usuário que interage com o agente só receberá respostas baseadas nos arquivos aos quais ele próprio tem acesso.", "Todos os colegas passam a ter acesso de Administrador do Site do SharePoint.", "O agente ignora as permissões e lê arquivos privados do CEO.", "O agente copia todos os arquivos para uma pasta pública na internet."], correct: [0], explanation: "Agentes criados no SharePoint ou Agent Builder honram integralmente as permissões do usuário final no SharePoint/Graph, garantindo que ninguém veja dados não autorizados." },
+            { id: "AB900-57", domain: 3, question: "Quais são DUAS maneiras pelas quais um administrador pode governar e restringir quais fontes de dados e conectores os criadores de agentes podem usar no Microsoft Copilot Studio? (Selecione DUAS opções)", options: ["Configurando Políticas de Prevenção contra Perda de Dados (DLP) do Power Platform no Centro de Administração do Power Platform.", "Gerenciando ambientes dedicados (Managed Environments) e restringindo o compartilhamento de agentes.", "Bloqueando a porta 80 nos switches de rede locais.", "Alterando o papel de parede padrão do Windows 11."], correct: [0, 1], explanation: "Como o Copilot Studio é construído sobre o Power Platform, os administradores usam Políticas DLP do Power Platform (classificando conectores como Business, Non-Business ou Blocked) e Managed Environments para governar os agentes." },
+            { id: "AB900-58", domain: 3, question: "No Centro de Administração do Microsoft 365, qual configuração permite controlar se os usuários finais podem enviar comentários (feedback - polegar para cima/baixo) e anexar logs diagnósticos opcionais à Microsoft?", options: ["Configurações de Comentários do Usuário (User Feedback policies) no M365 Admin Center / Cloud Policy", "Configurações de DNS Reverso", "Políticas de Senha Local do Windows", "Regras de Roteamento de Chamadas do Teams"], correct: [0], explanation: "Os administradores controlam a coleta de feedback dos usuários (incluindo envio de prompts/capturas de tela opcionais para suporte da Microsoft) por meio das políticas de Feedback no Cloud Policy / M365 Admin Center." },
+            { id: "AB900-59", domain: 3, question: "O que diferencia um 'Agente Autônomo' (Autonomous Agent) criado no Microsoft Copilot Studio de um agente puramente conversacional?", options: ["Um agente autônomo pode ser acionado automaticamente por eventos (como a chegada de um e-mail ou alteração em um registro), raciocinar, planejar etapas e executar ações em segundo plano sem esperar um prompt humano.", "Um agente autônomo funciona apenas quando não há conexão com a internet.", "Um agente autônomo não pode usar conectores ou fluxos do Power Automate.", "Um agente autônomo é executado apenas em calculadoras científicas."], correct: [0], explanation: "Agentes autônomos no Copilot Studio reagem a gatilhos (triggers) de eventos corporativos, tomam decisões baseadas em instruções e conhecimento e executam ações de forma proativa com supervisão humana quando necessário." },
+            { id: "AB900-60", domain: 3, question: "Um administrador precisa publicar um agente personalizado desenvolvido pela equipe interna de TI para que apareça na seção 'Criado pela sua organização' na loja de aplicativos/agentes de todos os funcionários. Onde ele aprova e publica esse agente?", options: ["Na guia 'Aplicativos Integrados' (Integrated Apps) ou 'Copilot > Agentes' no Centro de Administração do Microsoft 365.", "Na Microsoft Store pública do Windows 11.", "No portal de suporte técnico da Apple.", "No Centro de Administração do Power BI apenas."], correct: [0], explanation: "Quando um criador envia um agente para publicação organizacional, o administrador revisa e aprova a solicitação no M365 Admin Center (Aplicativos Integrados / Copilot > Agentes), implantando-o para toda a empresa ou grupos específicos." },
+            { id: "AB900-61", domain: 3, question: "Qual recurso permite que um agente no Microsoft 365 Copilot execute tarefas reais em sistemas externos, como criar um chamado no Jira ou atualizar um registro no Salesforce durante uma conversa?", options: ["Ações / Plug-ins (Actions / Connectors) configurados no agente", "Rótulos de Retenção do Purview", "Grupos de Distribuição do Exchange", "Perfis de Wi-Fi do Intune"], correct: [0], explanation: "Enquanto o 'Conhecimento' (Knowledge) fornece dados para leitura/fundamentação, as 'Ações' (Actions - baseadas em conectores Power Platform, APIs REST ou fluxos) permitem que o agente escreva e execute operações em sistemas." },
+            { id: "AB900-62", domain: 3, question: "No Copilot Control System (Sistema de Controle do Copilot) no M365 Admin Center, quais são os TRÊS pilares principais de gerenciamento disponíveis para os administradores?", options: ["Segurança e Governança (Security & Governance), Controles de Gerenciamento (Management Controls) e Medição e Relatórios (Measurement & Reporting)", "Backup de Fita, Desfragmentação de Disco e Impressão em Rede", "Desenvolvimento de Jogos, Edição de Vídeo e Renderização 3D", "Registro de Domínios, Hospedagem WordPress e Certificados SSL"], correct: [0], explanation: "O Copilot Control System organiza as capacidades administrativas em torno de: (1) Segurança e Governança de dados, (2) Controles de Gerenciamento (licenças, agentes, configurações) e (3) Medição e Relatórios de adoção/impacto." },
+            { id: "AB900-63", domain: 3, question: "Qual métrica nos relatórios do Microsoft 365 Admin Center ajuda o administrador a identificar usuários que possuem uma licença do Copilot atribuída, mas que NÃO utilizaram o produto nos últimos 30 dias (para possível realocação de licença)?", options: ["Relatório de Uso do Microsoft 365 Copilot (coluna 'Data da última atividade' / Último uso por aplicativo)", "Relatório de Correio Eletrônico Bloqueado por Malware", "Log de Erros de Replicação do Active Directory", "Relatório de Consumo de Banda do Azure CDN"], correct: [0], explanation: "O Relatório de Uso do Microsoft 365 Copilot no Admin Center mostra a última data de atividade de cada usuário licenciado por aplicativo (Teams, Word, Excel, PowerPoint, Outlook, Copilot Chat), facilitando a otimização de licenças." },
+            { id: "AB900-64", domain: 3, question: "Quando um agente do Copilot Studio é publicado para uso no Microsoft Teams e no Microsoft 365 Copilot, qual método de autenticação garante que o agente acesse os dados corporativos em nome do usuário conectado (Single Sign-On)?", options: ["Autenticar com Microsoft (Authenticate with Microsoft / Entra ID SSO)", "Autenticação Básica com usuário e senha em texto simples", "Acesso Anônimo sem autenticação", "Chave WEP estática"], correct: [0], explanation: "A opção 'Autenticar com Microsoft' utiliza o Microsoft Entra ID para autenticar automaticamente o usuário do Teams/M365 e delegar suas permissões às fontes de dados conectadas." },
+            { id: "AB900-65", domain: 3, question: "O que acontece se um administrador desabilitar a configuração 'Permitir que os usuários instalem e usem agentes' (ou bloquear aplicativos integrados) no M365 Admin Center?", options: ["Os usuários não poderão adicionar ou interagir com agentes de terceiros ou personalizados não aprovados na interface do Copilot.", "Todos os documentos do Word serão convertidos em somente leitura.", "O Microsoft Teams será desinstalado automaticamente.", "As licenças do Microsoft 365 E5 serão canceladas."], correct: [0], explanation: "Os controles de gerenciamento de agentes e aplicativos integrados permitem que o administrador restrinja quais agentes os usuários podem instalar ou utilizar no locatário." },
+            { id: "AB900-66", domain: 3, question: "Uma empresa deseja permitir que os usuários invocam agentes específicos diretamente dentro de uma conversa do Copilot Chat digitando um caractere especial seguido do nome do agente. Qual caractere é utilizado para mencionar/invocar um agente?", options: ["O símbolo arroba (@)", "O símbolo cifrão ($)", "O ponto e vírgula (;)", "A barra invertida (\\)"], correct: [0], explanation: "No Microsoft 365 Copilot Chat, os usuários podem digitar '@' seguido do nome do agente (por exemplo, @AgenteRH) para direcionar perguntas diretamente a um agente específico." },
+            { id: "AB900-67", domain: 3, question: "Quais são DUAS capacidades oferecidas pelo Painel de Análise do Copilot Studio (Copilot Studio Analytics) para administradores e criadores de agentes? (Selecione DUAS opções)", options: ["Acompanhar o total de sessões, taxa de engajamento e taxa de resolução/abandono das conversas do agente.", "Analisar quais tópicos e fontes de conhecimento são mais acionados pelos usuários e o consumo de créditos/mensagens.", "Monitorar a temperatura da CPU dos notebooks dos usuários.", "Gerenciar registros MX de DNS externos."], correct: [0, 1], explanation: "O painel de análise do Copilot Studio fornece telemetria detalhada sobre volume de sessões, taxas de resolução, satisfação do usuário, tópicos acionados e consumo de capacidade de mensagens." },
+            { id: "AB900-68", domain: 3, question: "Para configurar o faturamento pré-pago (Pay-As-You-Go) para o uso de agentes no Microsoft 365 Copilot Chat por usuários sem licença paga do Copilot, o que o administrador precisa vincular no M365 Admin Center?", options: ["Uma assinatura ativa do Azure (Azure Subscription) e um Grupo de Recursos (Resource Group).", "Uma conta pessoal do Xbox Live.", "Um servidor FTP local.", "Uma licença do Windows Server 2008."], correct: [0], explanation: "Na seção Cobrança > Serviços Pré-Pagos (Pay-as-you-go services) do M365 Admin Center, o administrador vincula uma assinatura do Azure e um grupo de recursos para faturar o consumo de mensagens dos agentes." },
+            { id: "AB900-69", domain: 3, question: "Qual recurso do SharePoint permite que qualquer usuário com permissão de edição em um site crie com um clique um agente especializado fundamentado exclusivamente nos documentos daquele site ou pasta?", options: ["Botão 'Criar um agente' (Create an agent) diretamente na barra de comandos do SharePoint", "Botão 'Formatar Biblioteca'", "Configuração de Alertas RSS", "Web Part de Contagem Regressiva"], correct: [0], explanation: "O SharePoint oferece integração nativa para criar agentes prontos para uso a partir de sites, bibliotecas ou arquivos selecionados, gerando um arquivo .agent que pode ser compartilhado com a equipe." },
+            { id: "AB900-70", domain: 3, question: "Qual é a principal diferença entre estender o Microsoft 365 Copilot usando um 'Conector Microsoft Graph' versus uma 'Ação/Plug-in'?", options: ["Conectores Graph ingerem e indexam dados externos previamente no Índice Semântico para busca; Ações/Plug-ins consultam ou executam operações em sistemas externos em tempo real via API durante a conversa.", "Conectores Graph funcionam apenas para imagens; Ações funcionam apenas para vídeos.", "Conectores Graph não exigem autenticação; Ações exigem cartão de crédito pessoal.", "Não existe diferença técnica entre eles."], correct: [0], explanation: "Conectores Graph pré-indexam grandes volumes de conteúdo externo no Microsoft Graph para descoberta semântica, enquanto Ações (Actions) fazem chamadas de API sob demanda para ler dados dinâmicos em tempo real ou executar transações (como abrir um ticket)." },
+            { id: "AB900-71", domain: 3, question: "Se uma organização deseja impedir completamente que os criadores publiquem agentes do Copilot Studio para canais externos públicos (como sites anônimos na internet), onde o administrador deve aplicar essa restrição?", options: ["Nas Políticas DLP do Power Platform (bloqueando canais não autenticados/externos) e nas configurações de governança de locatário do Copilot Studio.", "No arquivo hosts do Windows de cada funcionário.", "Nas configurações de assinatura de e-mail do Outlook.", "No painel de controle da impressora."], correct: [0], explanation: "O Centro de Administração do Power Platform permite usar políticas DLP e controles de governança do Copilot Studio para exigir autenticação e bloquear a publicação de agentes em canais públicos/anônimos." },
+            { id: "AB900-72", domain: 3, question: "Qual recurso do Microsoft 365 Copilot permite que os usuários salvem, organizem e compartilhem seus melhores prompts com colegas de equipe para padronizar tarefas recorrentes?", options: ["Galeria de Prompts do Copilot (Copilot Prompt Gallery)", "Gerenciador de Favoritos do Internet Explorer", "Bloco de Notas do Windows", "Central de Sincronização do OneDrive"], correct: [0], explanation: "A Galeria de Prompts do Copilot (Copilot Prompt Gallery) permite que os usuários descubram prompts recomendados pela Microsoft, salvem seus próprios prompts personalizados e compartilhem prompts com equipes específicas." }
+        ];
+
+        const DOMAIN_INFO = {
+            1: { short: "Domínio 1", name: "Domínio 1: Recursos Principais M365", weight: "30–35%" },
+            2: { short: "Domínio 2", name: "Domínio 2: Governança & Purview", weight: "35–40%" },
+            3: { short: "Domínio 3", name: "Domínio 3: Copilot & Agentes", weight: "25–30%" }
+        };
+
+        let questionBank = [];
+        let examSession = {
+            candidateName: "",
+            mode: "study",
+            questions: [],
+            currentIndex: 0,
+            userAnswers: {},
+            flagged: {},
+            checkedInStudy: {},
+            filterFlaggedOnly: false,
+            timerInterval: null,
+            secondsRemaining: 0,
+            startTime: null
+        };
+
+        // Pagination states for smooth 60fps rendering on mobile
+        let currentReviewFilter = 'all';
+        let reviewRenderLimit = 10;
+        let historyRenderLimit = 10;
+        let saveTimer = null;
+
+        window.addEventListener('DOMContentLoaded', () => {
+            loadQuestionBank();
+            updateAvailableCount();
+            renderHistoryDashboard();
+            try {
+                const savedName = localStorage.getItem('ab900_candidate_name');
+                if (savedName) document.getElementById('candidate-name').value = savedName;
+            } catch (e) {}
+        });
+
+        function safeStorageGet(key, fallback) {
+            try {
+                const raw = localStorage.getItem(key);
+                return raw ? JSON.parse(raw) : fallback;
+            } catch (e) {
+                return fallback;
+            }
+        }
+
+        function safeStorageSetDebounced(key, value) {
+            if (saveTimer) clearTimeout(saveTimer);
+            saveTimer = setTimeout(() => {
+                try {
+                    localStorage.setItem(key, JSON.stringify(value));
+                } catch (e) {}
+            }, 150);
+        }
+
+        function loadQuestionBank() {
+            const customList = safeStorageGet('ab900_custom_questions', []);
+            questionBank = [...DEFAULT_QUESTIONS, ...customList];
+            document.getElementById('total-bank-badge').textContent = questionBank.length;
+        }
+
+        function updateAvailableCount() {
+            const domainVal = document.getElementById('domain-filter').value;
+            const count = domainVal === 'all'
+                ? questionBank.length
+                : questionBank.filter(q => String(q.domain) === domainVal).length;
+            document.getElementById('available-count-text').textContent = count;
+        }
+
+        function shuffleArray(array) {
+            const arr = [...array];
+            for (let i = arr.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [arr[i], arr[j]] = [arr[j], arr[i]];
+            }
+            return arr;
+        }
+
+        function prepareShuffledQuestion(rawQ) {
+            const indexed = rawQ.options.map((text, idx) => ({
+                text,
+                isCorrect: rawQ.correct.includes(idx)
+            }));
+            const shuffled = shuffleArray(indexed);
+            const newCorrect = [];
+            shuffled.forEach((opt, i) => { if (opt.isCorrect) newCorrect.push(i); });
+            return {
+                ...rawQ,
+                shuffledOptions: shuffled.map(o => o.text),
+                shuffledCorrect: newCorrect.sort((a, b) => a - b)
+            };
+        }
+
+        function startExam() {
+            const nameInput = document.getElementById('candidate-name').value.trim();
+            const candidateName = nameInput || "Candidato(a) AB-900";
+            try { localStorage.setItem('ab900_candidate_name', nameInput); } catch (e) {}
+
+            const mode = document.querySelector('input[name="exam-mode"]:checked').value;
+            const domainFilter = document.getElementById('domain-filter').value;
+            const countVal = document.getElementById('question-count').value;
+
+            let pool = domainFilter === 'all'
+                ? [...questionBank]
+                : questionBank.filter(q => String(q.domain) === domainFilter);
+
+            if (pool.length === 0) {
+                showToast("Nenhuma questão encontrada para o filtro.", "error");
+                return;
+            }
+
+            pool = shuffleArray(pool);
+            if (countVal !== 'all') {
+                pool = pool.slice(0, Math.min(parseInt(countVal, 10), pool.length));
+            }
+
+            const preparedQuestions = pool.map(prepareShuffledQuestion);
+            if (examSession.timerInterval) clearInterval(examSession.timerInterval);
+
+            const totalSeconds = preparedQuestions.length * 90;
+            examSession = {
+                candidateName,
+                mode,
+                questions: preparedQuestions,
+                currentIndex: 0,
+                userAnswers: {},
+                flagged: {},
+                checkedInStudy: {},
+                filterFlaggedOnly: false,
+                timerInterval: null,
+                secondsRemaining: totalSeconds,
+                startTime: Date.now()
+            };
+
+            const modeBadge = document.getElementById('exam-mode-badge');
+            const timerBox = document.getElementById('timer-box');
+
+            if (mode === 'exam') {
+                modeBadge.textContent = "Simulado";
+                modeBadge.className = "badge badge-purple hide-xs";
+                timerBox.classList.remove('hidden');
+                startExamTimer();
+            } else {
+                modeBadge.textContent = "Estudo";
+                modeBadge.className = "badge badge-blue hide-xs";
+                timerBox.classList.add('hidden');
+            }
+
+            document.getElementById('q-total-num').textContent = preparedQuestions.length;
+            document.getElementById('screen-home').classList.add('hidden');
+            document.getElementById('screen-results').classList.add('hidden');
+            document.getElementById('screen-exam').classList.remove('hidden');
+            document.getElementById('main-container').classList.add('exam-active');
+
+            renderQuestion();
+            updateExamProgress();
+            if (window.innerWidth >= 960) renderDesktopNavGrid();
+            window.scrollTo(0, 0);
+        }
+
+        function startExamTimer() {
+            updateTimerDisplay();
+            examSession.timerInterval = setInterval(() => {
+                examSession.secondsRemaining--;
+                updateTimerDisplay();
+                if (examSession.secondsRemaining <= 0) {
+                    clearInterval(examSession.timerInterval);
+                    showToast("Tempo esgotado! Finalizando...", "warning");
+                    finishExam();
+                }
+            }, 1000);
+        }
+
+        function updateTimerDisplay() {
+            const mins = Math.floor(examSession.secondsRemaining / 60);
+            const secs = examSession.secondsRemaining % 60;
+            document.getElementById('timer-display').textContent =
+                `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+            const timerBox = document.getElementById('timer-box');
+            if (examSession.secondsRemaining <= 120) timerBox.classList.add('urgent');
+            else timerBox.classList.remove('urgent');
+        }
+
+        function renderQuestion() {
+            const idx = examSession.currentIndex;
+            const q = examSession.questions[idx];
+            const isMulti = q.shuffledCorrect.length > 1;
+            const userSelected = examSession.userAnswers[idx] || [];
+            const isStudyChecked = examSession.mode === 'study' && examSession.checkedInStudy[idx];
+
+            document.getElementById('q-current-num').textContent = idx + 1;
+            const domInfo = DOMAIN_INFO[q.domain] || DOMAIN_INFO[1];
+            document.getElementById('q-domain-badge').textContent = domInfo.name;
+
+            const multiBadge = document.getElementById('q-multi-badge');
+            if (isMulti) {
+                multiBadge.textContent = `Selecione ${q.shuffledCorrect.length} opções`;
+                multiBadge.classList.remove('hidden');
+            } else {
+                multiBadge.classList.add('hidden');
+            }
+
+            const flagBtn = document.getElementById('btn-flag-question');
+            if (examSession.flagged[idx]) {
+                flagBtn.className = "btn btn-sm badge-amber";
+                flagBtn.textContent = "★ Marcada";
+            } else {
+                flagBtn.className = "btn btn-secondary btn-sm";
+                flagBtn.textContent = "☆ Marcar";
+            }
+
+            document.getElementById('q-text').textContent = q.question;
+
+            const optionsContainer = document.getElementById('q-options-list');
+            optionsContainer.innerHTML = '';
+            const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+
+            q.shuffledOptions.forEach((optText, optIdx) => {
+                const isSelected = userSelected.includes(optIdx);
+                const isCorrectOpt = q.shuffledCorrect.includes(optIdx);
+
+                let cls = "opt-btn";
+                let markerContent = letters[optIdx];
+
+                if (isStudyChecked) {
+                    cls += " locked";
+                    if (isCorrectOpt) { cls += " correct"; markerContent = "✓"; }
+                    else if (isSelected) { cls += " wrong"; markerContent = "✕"; }
+                    else { cls += " dimmed"; }
+                } else if (isSelected) {
+                    cls += " selected";
+                    if (isMulti) markerContent = "✓";
+                }
+
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = cls;
+                btn.innerHTML = `
+                    <span class="opt-marker ${isMulti ? 'square' : ''}">${markerContent}</span>
+                    <span class="opt-label"><strong>${letters[optIdx]}.</strong> ${escapeHTML(optText)}</span>
+                `;
+                if (!isStudyChecked) btn.onclick = () => selectOption(optIdx);
+                optionsContainer.appendChild(btn);
+            });
+
+            const studyCheckContainer = document.getElementById('study-check-container');
+            const studyFeedbackBox = document.getElementById('study-feedback-box');
+
+            if (examSession.mode === 'study') {
+                if (isStudyChecked) {
+                    studyCheckContainer.classList.add('hidden');
+                    studyFeedbackBox.classList.remove('hidden');
+                    const isRight = arraysEqual(userSelected.slice().sort(), q.shuffledCorrect);
+                    const fbTitle = document.getElementById('study-feedback-title');
+                    if (isRight) {
+                        studyFeedbackBox.className = "feedback-box ok";
+                        fbTitle.textContent = "✓ Resposta Correta!";
+                    } else {
+                        studyFeedbackBox.className = "feedback-box err";
+                        const corrLetters = q.shuffledCorrect.map(i => letters[i]).join(', ');
+                        fbTitle.textContent = `✕ Resposta Incorreta (Gabarito: ${corrLetters})`;
+                    }
+                    document.getElementById('study-feedback-explanation').textContent = q.explanation;
+                } else {
+                    studyFeedbackBox.classList.add('hidden');
+                    studyCheckContainer.classList.toggle('hidden', userSelected.length === 0);
+                }
+            } else {
+                studyCheckContainer.classList.add('hidden');
+                studyFeedbackBox.classList.add('hidden');
+            }
+
+            const isFirst = idx === 0;
+            const isLast = idx === examSession.questions.length - 1;
+            document.getElementById('btn-prev-q').disabled = isFirst;
+            document.getElementById('mob-prev-q').disabled = isFirst;
+
+            const nextLabel = isLast ? "Finalizar ✓" : "Próxima →";
+            const nextBtn = document.getElementById('btn-next-q');
+            const mobNextBtn = document.getElementById('mob-next-q');
+            nextBtn.textContent = nextLabel;
+            mobNextBtn.textContent = nextLabel;
+
+            if (isLast) {
+                nextBtn.className = "btn btn-success btn-sm";
+                mobNextBtn.className = "btn btn-success btn-sm";
+                mobNextBtn.style.flex = "1.2";
+            } else {
+                nextBtn.className = "btn btn-primary btn-sm";
+                mobNextBtn.className = "btn btn-primary btn-sm";
+                mobNextBtn.style.flex = "1.2";
+            }
+        }
+
+        function selectOption(optIdx) {
+            const idx = examSession.currentIndex;
+            const q = examSession.questions[idx];
+            const req = q.shuffledCorrect.length;
+            const isMulti = req > 1;
+            let sel = examSession.userAnswers[idx] ? [...examSession.userAnswers[idx]] : [];
+
+            if (!isMulti) {
+                sel = [optIdx];
+            } else {
+                if (sel.includes(optIdx)) {
+                    sel = sel.filter(i => i !== optIdx);
+                } else {
+                    if (sel.length >= req) {
+                        showToast(`Selecione exatamente ${req} opções.`, "warning");
+                        return;
+                    }
+                    sel.push(optIdx);
+                }
+            }
+
+            if (sel.length === 0) delete examSession.userAnswers[idx];
+            else examSession.userAnswers[idx] = sel;
+
+            if (examSession.mode === 'study' && !isMulti && sel.length === 1) {
+                examSession.checkedInStudy[idx] = true;
+            }
+
+            renderQuestion();
+            updateExamProgress();
+            if (window.innerWidth >= 960) renderDesktopNavGrid();
+        }
+
+        function checkStudyAnswer() {
+            const idx = examSession.currentIndex;
+            const q = examSession.questions[idx];
+            const sel = examSession.userAnswers[idx] || [];
+            if (sel.length < q.shuffledCorrect.length) {
+                showToast(`Selecione ${q.shuffledCorrect.length} opções antes de verificar.`, "warning");
+                return;
+            }
+            examSession.checkedInStudy[idx] = true;
+            renderQuestion();
+        }
+
+        function clearCurrentAnswer() {
+            const idx = examSession.currentIndex;
+            if (examSession.mode === 'study' && examSession.checkedInStudy[idx]) {
+                showToast("Questão já verificada no modo estudo.", "info");
+                return;
+            }
+            delete examSession.userAnswers[idx];
+            renderQuestion();
+            updateExamProgress();
+            if (window.innerWidth >= 960) renderDesktopNavGrid();
+        }
+
+        function navigateQuestion(delta) {
+            const nextIdx = examSession.currentIndex + delta;
+            if (nextIdx >= 0 && nextIdx < examSession.questions.length) {
+                examSession.currentIndex = nextIdx;
+                renderQuestion();
+                if (window.innerWidth >= 960) renderDesktopNavGrid();
+                window.scrollTo(0, 0);
+            } else if (nextIdx >= examSession.questions.length) {
+                confirmFinishExam();
+            }
+        }
+
+        function jumpToQuestion(index) {
+            examSession.currentIndex = index;
+            renderQuestion();
+            closeNavDrawer();
+            if (window.innerWidth >= 960) renderDesktopNavGrid();
+            window.scrollTo(0, 0);
+        }
+
+        function toggleFlag() {
+            const idx = examSession.currentIndex;
+            if (examSession.flagged[idx]) delete examSession.flagged[idx];
+            else examSession.flagged[idx] = true;
+            renderQuestion();
+            if (window.innerWidth >= 960) renderDesktopNavGrid();
+        }
+
+        function buildNavGridHTML(containerEl) {
+            containerEl.innerHTML = '';
+            examSession.questions.forEach((q, idx) => {
+                const isFlagged = !!examSession.flagged[idx];
+                if (examSession.filterFlaggedOnly && !isFlagged) return;
+                const isAnswered = examSession.userAnswers[idx] && examSession.userAnswers[idx].length > 0;
+                const isCurrent = idx === examSession.currentIndex;
+
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = `nav-cell ${isFlagged ? 'flagged' : (isAnswered ? 'answered' : '')} ${isCurrent ? 'current' : ''}`;
+                btn.textContent = idx + 1;
+                btn.onclick = () => jumpToQuestion(idx);
+                containerEl.appendChild(btn);
+            });
+        }
+
+        function renderDesktopNavGrid() {
+            const flaggedCount = Object.keys(examSession.flagged).length;
+            document.getElementById('flagged-count-label').textContent = `Marcadas para Revisão (${flaggedCount})`;
+            buildNavGridHTML(document.getElementById('question-nav-grid'));
+        }
+
+        function openNavDrawer() {
+            const total = examSession.questions.length;
+            const answered = Object.keys(examSession.userAnswers).length;
+            const flaggedCount = Object.keys(examSession.flagged).length;
+            document.getElementById('drawer-nav-sub').textContent = `${answered} de ${total} respondidas`;
+            document.getElementById('drawer-flag-count').textContent = flaggedCount;
+            buildNavGridHTML(document.getElementById('drawer-nav-grid'));
+            document.getElementById('nav-drawer-modal').classList.remove('hidden');
+        }
+
+        function closeNavDrawer() {
+            document.getElementById('nav-drawer-modal').classList.add('hidden');
+        }
+
+        function toggleDrawerFlagFilter() {
+            examSession.filterFlaggedOnly = !examSession.filterFlaggedOnly;
+            const btn = document.getElementById('btn-drawer-flag-filter');
+            btn.classList.toggle('btn-soft', examSession.filterFlaggedOnly);
+            buildNavGridHTML(document.getElementById('drawer-nav-grid'));
+        }
+
+        function filterFlaggedOnlyToggle() {
+            examSession.filterFlaggedOnly = !examSession.filterFlaggedOnly;
+            document.getElementById('btn-filter-flagged').classList.toggle('btn-soft', examSession.filterFlaggedOnly);
+            renderDesktopNavGrid();
+        }
+
+        function updateExamProgress() {
+            const total = examSession.questions.length;
+            const answered = Object.keys(examSession.userAnswers).length;
+            const pct = Math.round((answered / total) * 100);
+            document.getElementById('exam-progress-bar').style.width = `${pct}%`;
+            document.getElementById('nav-answered-counter').textContent = `${answered}/${total}`;
+            document.getElementById('mob-answered-pill').textContent = `${answered}/${total}`;
+        }
+
+        function confirmFinishExam() {
+            const total = examSession.questions.length;
+            const answered = Object.keys(examSession.userAnswers).length;
+            const unanswered = total - answered;
+            let msg = `Você respondeu ${answered} de ${total} questões.`;
+            if (unanswered > 0) msg += ` Há ${unanswered} questão(ões) em branco.`;
+            msg += " Deseja encerrar e ver sua pontuação?";
+
+            openConfirmModal("Finalizar Simulado?", msg, () => finishExam());
+        }
+
+        function finishExam() {
+            if (examSession.timerInterval) clearInterval(examSession.timerInterval);
+            document.getElementById('main-container').classList.remove('exam-active');
+
+            const elapsedSeconds = Math.max(1, Math.round((Date.now() - examSession.startTime) / 1000));
+            const total = examSession.questions.length;
+            let correctCount = 0;
+
+            const domainStats = {
+                1: { total: 0, correct: 0 },
+                2: { total: 0, correct: 0 },
+                3: { total: 0, correct: 0 }
+            };
+
+            examSession.questions.forEach((q, idx) => {
+                const userSel = (examSession.userAnswers[idx] || []).slice().sort((a, b) => a - b);
+                const isCorrect = arraysEqual(userSel, q.shuffledCorrect);
+                q._isUserCorrect = isCorrect;
+
+                if (domainStats[q.domain]) {
+                    domainStats[q.domain].total++;
+                    if (isCorrect) domainStats[q.domain].correct++;
+                }
+                if (isCorrect) correctCount++;
+            });
+
+            const wrongCount = total - correctCount;
+            const percentage = Math.round((correctCount / total) * 100);
+            const msScore = Math.round((correctCount / total) * 1000);
+            const passed = msScore >= 700;
+
+            const mins = Math.floor(elapsedSeconds / 60);
+            const secs = elapsedSeconds % 60;
+            const formattedDuration = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+
+            const banner = document.getElementById('result-banner-header');
+            banner.className = passed ? "res-banner pass" : "res-banner fail";
+            document.getElementById('result-status-badge').textContent = passed ? "APROVADO NO SIMULADO" : "ABAIXO DA NOTA DE CORTE";
+            document.getElementById('result-candidate-heading').textContent = passed
+                ? `Parabéns, ${examSession.candidateName}!`
+                : `Continue praticando, ${examSession.candidateName}!`;
+            document.getElementById('result-subtitle').textContent = passed
+                ? "Você atingiu a pontuação mínima exigida pela Microsoft (700/1000)."
+                : "A nota de corte oficial é 700/1000 pontos (70%). Revise o gabarito abaixo.";
+
+            document.getElementById('result-ms-score').textContent = msScore;
+            document.getElementById('result-percent').textContent = `${percentage}%`;
+            document.getElementById('stat-correct').textContent = correctCount;
+            document.getElementById('stat-wrong').textContent = wrongCount;
+            document.getElementById('stat-total').textContent = total;
+            document.getElementById('stat-time').textContent = formattedDuration;
+
+            // Persist Attempt History
+            saveAttemptToHistory({
+                id: `ATT-${Date.now()}`,
+                date: new Date().toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }),
+                candidateName: examSession.candidateName,
+                mode: examSession.mode,
+                correct: correctCount,
+                total: total,
+                percentage: percentage,
+                msScore: msScore,
+                passed: passed,
+                duration: formattedDuration,
+                domains: {
+                    d1: domainStats[1].total > 0 ? Math.round((domainStats[1].correct / domainStats[1].total) * 100) : null,
+                    d2: domainStats[2].total > 0 ? Math.round((domainStats[2].correct / domainStats[2].total) * 100) : null,
+                    d3: domainStats[3].total > 0 ? Math.round((domainStats[3].correct / domainStats[3].total) * 100) : null
+                }
+            });
+            renderHistoryDashboard();
+
+            // Domain Breakdown Bars
+            const domContainer = document.getElementById('domain-breakdown-container');
+            domContainer.innerHTML = '';
+            [1, 2, 3].forEach(domId => {
+                const st = domainStats[domId];
+                if (st.total === 0) return;
+                const domPct = Math.round((st.correct / st.total) * 100);
+                const info = DOMAIN_INFO[domId];
+                const barColor = domPct >= 70 ? 'var(--emerald)' : (domPct >= 50 ? 'var(--amber)' : 'var(--rose)');
+
+                domContainer.innerHTML += `
+                    <div class="dom-bar-row">
+                        <div style="display:flex;justify-content:space-between;font-size:0.84rem;">
+                            <strong>${info.name}</strong>
+                            <strong>${st.correct}/${st.total} (${domPct}%)</strong>
+                        </div>
+                        <div class="dom-bar-track">
+                            <div class="dom-bar-fill" style="width:${domPct}%;background:${barColor};"></div>
+                        </div>
+                    </div>
+                `;
+            });
+
+            examSession._summaryText =
+`📊 *Resultado Simulado Microsoft AB-900*
+👤 Candidato(a): ${examSession.candidateName}
+🏆 Pontuação: *${msScore}/1000* (${percentage}%) - ${passed ? '✅ APROVADO' : '⚠️ REVISAR'}
+📝 Acertos: ${correctCount}/${total} questões | ⏱️ ${formattedDuration}
+${domainStats[1].total > 0 ? `• D1 (M365): ${Math.round((domainStats[1].correct/domainStats[1].total)*100)}%\n` : ''}${domainStats[2].total > 0 ? `• D2 (Purview): ${Math.round((domainStats[2].correct/domainStats[2].total)*100)}%\n` : ''}${domainStats[3].total > 0 ? `• D3 (Agentes): ${Math.round((domainStats[3].correct/domainStats[3].total)*100)}%` : ''}`;
+
+            currentReviewFilter = 'all';
+            reviewRenderLimit = 10;
+            renderReviewQuestions();
+
+            document.getElementById('screen-exam').classList.add('hidden');
+            document.getElementById('screen-results').classList.remove('hidden');
+            window.scrollTo(0, 0);
+        }
+
+        function setReviewFilter(filter) {
+            currentReviewFilter = filter;
+            reviewRenderLimit = 10;
+            ['all', 'wrong', 'flagged'].forEach(f => {
+                document.getElementById(`rev-filter-${f}`).classList.toggle('active', f === filter);
+            });
+            renderReviewQuestions();
+        }
+
+        function loadMoreReview() {
+            reviewRenderLimit += 15;
+            renderReviewQuestions();
+        }
+
+        function renderReviewQuestions() {
+            const container = document.getElementById('review-questions-list');
+            container.innerHTML = '';
+            const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+
+            const filteredList = examSession.questions
+                .map((q, idx) => ({ q, idx }))
+                .filter(({ q, idx }) => {
+                    if (currentReviewFilter === 'wrong' && q._isUserCorrect) return false;
+                    if (currentReviewFilter === 'flagged' && !examSession.flagged[idx]) return false;
+                    return true;
+                });
+
+            const sliceToRender = filteredList.slice(0, reviewRenderLimit);
+
+            sliceToRender.forEach(({ q, idx }) => {
+                const isCorrect = q._isUserCorrect;
+                const userSel = examSession.userAnswers[idx] || [];
+                const domInfo = DOMAIN_INFO[q.domain] || DOMAIN_INFO[1];
+
+                let optionsHTML = '';
+                q.shuffledOptions.forEach((optText, optIdx) => {
+                    const chosen = userSel.includes(optIdx);
+                    const right = q.shuffledCorrect.includes(optIdx);
+                    let cls = "rev-opt";
+                    let tag = "";
+                    if (right) { cls += " is-right"; tag = chosen ? "✓ Sua resposta" : "✓ Gabarito"; }
+                    else if (chosen) { cls += " is-wrong"; tag = "✕ Sua resposta"; }
+
+                    optionsHTML += `
+                        <div class="${cls}">
+                            <span style="flex:1;"><strong>${letters[optIdx]}.</strong> ${escapeHTML(optText)}</span>
+                            ${tag ? `<span style="font-size:0.7rem;font-weight:800;">${tag}</span>` : ''}
+                        </div>
+                    `;
+                });
+
+                const card = document.createElement('div');
+                card.className = `review-card ${isCorrect ? 'ok' : 'err'}`;
+                card.innerHTML = `
+                    <div class="review-head">
+                        <div style="display:flex;align-items:center;gap:6px;">
+                            <strong style="font-size:0.86rem;">Questão ${idx + 1}</strong>
+                            <span class="badge badge-indigo">${domInfo.short}</span>
+                        </div>
+                        <span class="badge ${isCorrect ? 'badge-green' : 'badge-red'}">${isCorrect ? 'Correta' : 'Incorreta'}</span>
+                    </div>
+                    <div style="padding:14px;">
+                        <p style="font-size:0.9rem;font-weight:600;margin-bottom:10px;">${escapeHTML(q.question)}</p>
+                        <div style="margin-bottom:10px;">${optionsHTML}</div>
+                        <div style="background:var(--bg-muted);padding:10px 12px;border-radius:8px;font-size:0.82rem;color:var(--text-secondary);">
+                            <strong style="color:var(--text-main);">Explicação:</strong> ${escapeHTML(q.explanation)}
+                        </div>
+                    </div>
+                `;
+                container.appendChild(card);
+            });
+
+            if (filteredList.length === 0) {
+                container.innerHTML = `<p style="text-align:center;padding:24px;color:var(--text-muted);font-size:0.88rem;">Nenhuma questão neste filtro.</p>`;
+            }
+
+            const loadMoreWrap = document.getElementById('review-load-more-wrap');
+            loadMoreWrap.classList.toggle('hidden', sliceToRender.length >= filteredList.length);
+        }
+
+        /* ==================== ATTEMPT HISTORY & ANALYTICS ==================== */
+        function getAttemptHistory() {
+            return safeStorageGet('ab900_attempt_history', []);
+        }
+
+        function saveAttemptToHistory(record) {
+            const history = getAttemptHistory();
+            history.unshift(record);
+            safeStorageSetDebounced('ab900_attempt_history', history.slice(0, 100));
+            try { localStorage.setItem('ab900_attempt_history', JSON.stringify(history.slice(0, 100))); } catch (e) {}
+        }
+
+        function computeDomainAverages(history) {
+            const sums = { d1: 0, d2: 0, d3: 0 };
+            const counts = { d1: 0, d2: 0, d3: 0 };
+            history.forEach(item => {
+                if (!item.domains) return;
+                ['d1', 'd2', 'd3'].forEach(k => {
+                    if (typeof item.domains[k] === 'number') {
+                        sums[k] += item.domains[k];
+                        counts[k]++;
+                    }
+                });
+            });
+            return {
+                d1: counts.d1 > 0 ? `${Math.round(sums.d1 / counts.d1)}%` : '—',
+                d2: counts.d2 > 0 ? `${Math.round(sums.d2 / counts.d2)}%` : '—',
+                d3: counts.d3 > 0 ? `${Math.round(sums.d3 / counts.d3)}%` : '—'
+            };
+        }
+
+        function renderHistoryDashboard() {
+            const history = getAttemptHistory();
+            const total = history.length;
+
+            let avgPct = 0, bestScore = 0, passCount = 0;
+            if (total > 0) {
+                avgPct = Math.round(history.reduce((a, b) => a + (b.percentage || 0), 0) / total);
+                bestScore = Math.max(...history.map(b => b.msScore || 0));
+                passCount = history.filter(b => b.passed).length;
+            }
+            const passRate = total > 0 ? Math.round((passCount / total) * 100) : 0;
+            const domAvgs = computeDomainAverages(history);
+
+            document.getElementById('header-history-badge').textContent = total;
+            document.getElementById('home-hist-btn-count').textContent = total;
+            document.getElementById('home-stat-attempts').textContent = total;
+            document.getElementById('home-stat-avg-pct').textContent = `${avgPct}%`;
+            document.getElementById('home-stat-best-score').textContent = `${bestScore}/1000`;
+            document.getElementById('home-stat-pass-count').textContent = `${passCount} (${passRate}%)`;
+
+            document.getElementById('modal-hist-total').textContent = total;
+            document.getElementById('modal-hist-avg').textContent = `${avgPct}%`;
+            document.getElementById('modal-hist-best').textContent = `${bestScore}/1000`;
+            document.getElementById('modal-hist-pass').textContent = `${passRate}%`;
+
+            document.getElementById('home-dom1-avg').textContent = domAvgs.d1;
+            document.getElementById('home-dom2-avg').textContent = domAvgs.d2;
+            document.getElementById('home-dom3-avg').textContent = domAvgs.d3;
+            document.getElementById('modal-dom1-avg').textContent = domAvgs.d1;
+            document.getElementById('modal-dom2-avg').textContent = domAvgs.d2;
+            document.getElementById('modal-dom3-avg').textContent = domAvgs.d3;
+
+            const domWrap = document.getElementById('home-domain-avg-wrap');
+            const trendWrap = document.getElementById('home-trend-wrap');
+            const recentWrap = document.getElementById('home-recent-attempts-wrapper');
+
+            if (total === 0) {
+                domWrap.classList.add('hidden');
+                trendWrap.classList.add('hidden');
+                recentWrap.classList.add('hidden');
+            } else {
+                domWrap.classList.remove('hidden');
+                trendWrap.classList.remove('hidden');
+                recentWrap.classList.remove('hidden');
+
+                // Trend chart (up to last 10 attempts, oldest -> newest)
+                const trendContainer = document.getElementById('home-trend-bars');
+                trendContainer.innerHTML = '';
+                const last10 = history.slice(0, 10).reverse();
+                last10.forEach(att => {
+                    const h = Math.max(10, att.percentage);
+                    const color = att.passed ? 'var(--emerald)' : 'var(--rose)';
+                    trendContainer.innerHTML += `
+                        <div class="trend-col" title="${att.date}: ${att.percentage}% (${att.msScore} pts)">
+                            <div class="trend-bar" style="height:${h}%;background:${color};"></div>
+                            <span class="trend-lbl">${att.percentage}%</span>
+                        </div>
+                    `;
+                });
+
+                // Recent 3 cards
+                const recentList = document.getElementById('home-recent-attempts-list');
+                recentList.innerHTML = '';
+                history.slice(0, 3).forEach(att => {
+                    recentList.innerHTML += `
+                        <div style="padding:10px 12px;border:1px solid var(--border-light);border-radius:10px;background:var(--bg-muted);">
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                                <span style="font-size:0.7rem;color:var(--text-muted);">${escapeHTML(att.date)}</span>
+                                <span class="badge ${att.passed ? 'badge-green' : 'badge-red'}">${att.percentage}%</span>
+                            </div>
+                            <div style="font-size:0.82rem;font-weight:700;">${att.correct}/${att.total} acertos • ${att.msScore} pts</div>
+                        </div>
+                    `;
+                });
+            }
+        }
+
+        function openHistoryModal() {
+            historyRenderLimit = 10;
+            renderHistoryDashboard();
+            renderHistoryModalList();
+            document.getElementById('history-modal').classList.remove('hidden');
+        }
+
+        function closeHistoryModal() {
+            document.getElementById('history-modal').classList.add('hidden');
+        }
+
+        function loadMoreHistory() {
+            historyRenderLimit += 15;
+            renderHistoryModalList();
+        }
+
+        function renderHistoryModalList() {
+            const history = getAttemptHistory();
+            const listEl = document.getElementById('history-modal-list');
+            const loadMoreWrap = document.getElementById('history-load-more-wrap');
+
+            if (history.length === 0) {
+                listEl.innerHTML = `<p style="text-align:center;padding:28px;color:var(--text-muted);font-size:0.86rem;">Nenhuma tentativa registrada ainda. Conclua um simulado para ver suas estatísticas.</p>`;
+                loadMoreWrap.classList.add('hidden');
+                return;
+            }
+
+            listEl.innerHTML = '';
+            const slice = history.slice(0, historyRenderLimit);
+            slice.forEach((att, idx) => {
+                const num = history.length - idx;
+                const d1 = att.domains && att.domains.d1 !== null ? `D1: ${att.domains.d1}%` : '';
+                const d2 = att.domains && att.domains.d2 !== null ? `D2: ${att.domains.d2}%` : '';
+                const d3 = att.domains && att.domains.d3 !== null ? `D3: ${att.domains.d3}%` : '';
+                const domSummary = [d1, d2, d3].filter(Boolean).join(' • ');
+
+                listEl.innerHTML += `
+                    <div class="hist-item">
+                        <div>
+                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:4px;">
+                                <strong style="font-size:0.88rem;">#${num}</strong>
+                                <span class="badge ${att.mode === 'exam' ? 'badge-purple' : 'badge-blue'}">${att.mode === 'exam' ? 'Simulado' : 'Estudo'}</span>
+                                <span class="badge ${att.passed ? 'badge-green' : 'badge-red'}">${att.passed ? 'Aprovado' : '< 70%'}</span>
+                                <span style="font-size:0.74rem;color:var(--text-muted);">${escapeHTML(att.date)}</span>
+                            </div>
+                            <div style="font-size:0.78rem;color:var(--text-secondary);">
+                                Acertos: <strong>${att.correct}/${att.total}</strong> • Tempo: <strong>${att.duration}</strong>
+                                ${domSummary ? `<div style="font-size:0.72rem;color:var(--text-muted);margin-top:2px;">${domSummary}</div>` : ''}
+                            </div>
+                        </div>
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                            <div style="text-align:right;">
+                                <div style="font-size:1.15rem;font-weight:900;color:${att.passed ? 'var(--emerald)' : 'var(--rose)'};">${att.percentage}%</div>
+                                <div style="font-size:0.72rem;color:var(--text-muted);font-weight:700;">${att.msScore}/1000</div>
+                            </div>
+                            <button onclick="deleteSingleAttempt('${att.id}')" class="btn btn-secondary btn-sm" title="Excluir tentativa" aria-label="Excluir">✕</button>
+                        </div>
+                    </div>
+                `;
+            });
+
+            loadMoreWrap.classList.toggle('hidden', slice.length >= history.length);
+        }
+
+        function deleteSingleAttempt(id) {
+            const updated = getAttemptHistory().filter(item => item.id !== id);
+            try { localStorage.setItem('ab900_attempt_history', JSON.stringify(updated)); } catch (e) {}
+            renderHistoryDashboard();
+            renderHistoryModalList();
+            showToast("Tentativa removida.", "info");
+        }
+
+        function confirmClearHistory() {
+            if (getAttemptHistory().length === 0) return;
+            openConfirmModal("Limpar Histórico?", "Deseja apagar todas as tentativas salvas neste dispositivo?", () => {
+                try { localStorage.removeItem('ab900_attempt_history'); } catch (e) {}
+                renderHistoryDashboard();
+                renderHistoryModalList();
+                showToast("Histórico apagado.", "success");
+            });
+        }
+
+        function exportHistoryJSON() {
+            const history = getAttemptHistory();
+            if (history.length === 0) {
+                showToast("Nenhuma tentativa para exportar.", "warning");
+                return;
+            }
+            const blob = new Blob([JSON.stringify(history, null, 2)], { type: "application/json;charset=utf-8" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `Historico_AB900_${new Date().toISOString().slice(0,10)}.json`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        /* ==================== SHARE, DOWNLOAD & JSON IMPORT ==================== */
+        function copyResultSummary() {
+            const textarea = document.createElement('textarea');
+            textarea.value = examSession._summaryText || "";
+            textarea.style.position = 'fixed';
+            textarea.style.opacity = '0';
+            document.body.appendChild(textarea);
+            textarea.select();
+            try {
+                document.execCommand('copy');
+                showToast("Resumo copiado para colar no Teams/WhatsApp!", "success");
+            } catch (err) {
+                showToast("Não foi possível copiar.", "error");
+            }
+            document.body.removeChild(textarea);
+        }
+
+        function downloadStandaloneHTML() {
+            try {
+                const htmlContent = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
+                const blob = new Blob([htmlContent], { type: "text/html;charset=utf-8" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = "index.html";
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                showToast("Arquivo index.html baixado! Pronto para GitHub Pages.", "success");
+            } catch (e) {
+                showToast("Erro ao gerar download.", "error");
+            }
+        }
+
+        function resetToHome() {
+            if (examSession.timerInterval) clearInterval(examSession.timerInterval);
+            document.getElementById('main-container').classList.remove('exam-active');
+            document.getElementById('screen-results').classList.add('hidden');
+            document.getElementById('screen-exam').classList.add('hidden');
+            document.getElementById('screen-home').classList.remove('hidden');
+            updateAvailableCount();
+            renderHistoryDashboard();
+            window.scrollTo(0, 0);
+        }
+
+        function openImportModal() {
+            document.getElementById('import-modal').classList.remove('hidden');
+        }
+        function closeImportModal() {
+            document.getElementById('import-modal').classList.add('hidden');
+        }
+        function loadSampleJson() {
+            document.getElementById('json-input').value = JSON.stringify([{
+                domain: 2,
+                question: "Qual recurso do Microsoft Purview aplica rótulos automaticamente em bibliotecas do SharePoint?",
+                options: ["Políticas de Rotulagem Automática (Auto-labeling)", "Windows Firewall", "Azure DNS", "Regras de Transporte"],
+                correct: [0],
+                explanation: "As políticas de Auto-labeling do Purview detectam dados sensíveis e rotulam arquivos automaticamente."
+            }], null, 2);
+        }
+        function importCustomQuestions() {
+            const raw = document.getElementById('json-input').value.trim();
+            if (!raw) return;
+            try {
+                const parsed = JSON.parse(raw);
+                if (!Array.isArray(parsed)) throw new Error("O JSON deve ser um array [ ... ].");
+                const valid = parsed.filter(item =>
+                    item && typeof item.question === 'string' && Array.isArray(item.options) && item.options.length >= 2 && Array.isArray(item.correct)
+                ).map((item, i) => ({
+                    id: `CUSTOM-${Date.now()}-${i}`,
+                    domain: [1, 2, 3].includes(Number(item.domain)) ? Number(item.domain) : 1,
+                    question: item.question,
+                    options: item.options,
+                    correct: item.correct,
+                    explanation: item.explanation || "Explicação personalizada."
+                }));
+                if (valid.length === 0) throw new Error("Nenhuma questão válida.");
+                const existing = safeStorageGet('ab900_custom_questions', []);
+                localStorage.setItem('ab900_custom_questions', JSON.stringify([...existing, ...valid]));
+                loadQuestionBank();
+                updateAvailableCount();
+                closeImportModal();
+                document.getElementById('json-input').value = '';
+                showToast(`${valid.length} questão(ões) adicionada(s)!`, "success");
+            } catch (err) {
+                showToast(`Erro: ${err.message}`, "error");
+            }
+        }
+
+        /* ==================== UI HELPERS ==================== */
+        function openConfirmModal(title, message, onConfirm) {
+            const modal = document.getElementById('confirm-modal');
+            document.getElementById('confirm-title').textContent = title;
+            document.getElementById('confirm-message').textContent = message;
+            const close = () => modal.classList.add('hidden');
+            document.getElementById('confirm-cancel-btn').onclick = close;
+            document.getElementById('confirm-ok-btn').onclick = () => { close(); if (onConfirm) onConfirm(); };
+            modal.classList.remove('hidden');
+        }
+
+        function showToast(msg, type = "info") {
+            const container = document.getElementById('toast-container');
+            const el = document.createElement('div');
+            el.className = `toast ${type}`;
+            el.textContent = msg;
+            container.appendChild(el);
+            setTimeout(() => el.remove(), 3000);
+        }
+
+        function arraysEqual(a, b) {
+            if (a.length !== b.length) return false;
+            for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+            return true;
+        }
+
+        function escapeHTML(str) {
+            return String(str)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
+    </script>
+
+</body></html>
